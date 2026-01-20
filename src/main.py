@@ -5,7 +5,7 @@ import time
 import numpy as np
 import json
 from PyQt5.QtWidgets import QApplication
-from PyQt5.QtCore import QObject, pyqtSlot
+from PyQt5.QtCore import QObject, pyqtSlot, QTimer
 
 # 导入自定义模块
 from gui import EEGGUI
@@ -39,6 +39,12 @@ class EEGSystem(QObject):
         # 电刺激状态变量
         self.is_stim_connected = False
         
+        # 开环控制相关变量
+        self.open_loop_control_enabled = False
+        self.eeg_threshold = 500
+        self.stimulation_timer = None
+        self.stimulation_active = False
+        
         # 数据采集线程
         self.acquisition_thread = None
         
@@ -65,6 +71,10 @@ class EEGSystem(QObject):
         self.gui.ch2_on.connect(self.on_ch2_on_clicked)
         self.gui.ch2_off.connect(self.on_ch2_off_clicked)
         self.gui.stop_all_stimulation.connect(self.on_stim_stop_clicked)
+        
+        # 开环控制相关信号
+        self.gui.open_loop_control_toggled.connect(self.on_open_loop_toggled)
+        self.gui.threshold_value_changed.connect(self.on_threshold_value_changed)
     
     @pyqtSlot(str, int)
     def connect_serial(self, port, baudrate):
@@ -91,14 +101,43 @@ class EEGSystem(QObject):
         # 处理解析后的数据
         for frame in parsed_frames:
             # 实时显示数据 - 适应TGAM解析器的数据格式
-            display_str = f"原始波形: {frame['raw_wave']} | 信号质量: {frame['signal_quality']} | "
-            display_str += f"心率: {frame['heart_rate']} | 时间戳: {frame['timestamp']}"
-            self.gui.log_data(display_str)
+            signal_quality = frame['signal_quality']
+            # 将信号质量数值转换为描述
+            if signal_quality is None:
+                quality_desc = "未检测"
+            elif signal_quality == 200:
+                quality_desc = "无信号"
+            elif signal_quality > 150:
+                quality_desc = "很差"
+            elif signal_quality > 100:
+                quality_desc = "较差"
+            elif signal_quality > 50:
+                quality_desc = "一般"
+            elif signal_quality > 0:
+                quality_desc = "良好"
+            else:
+                quality_desc = "优秀"
+            
+            # 优化：减少日志更新频率，每5个数据点记录一次
+            self.log_counter = getattr(self, 'log_counter', 0) + 1
+            if self.log_counter % 5 == 0:
+                display_str = f"原始波形: {frame['raw_wave']} | 信号质量: {signal_quality} ({quality_desc}) | "
+                display_str += f"心率: {frame['heart_rate']} | 时间戳: {frame['timestamp']}"
+                self.gui.log_data(display_str)
+                self.log_counter = 0
             
             # 更新GUI绘图
             if frame['raw_wave'] is not None:
                 # 添加原始数据到GUI
                 self.gui.add_raw_data(frame['raw_wave'])
+                
+                # 开环控制逻辑：检测EEG信号是否超过阈值
+                # 优化：在开环控制启用时进行检查，无论是否有刺激活动
+                # 如果已经在刺激中，会延长刺激时间
+                if self.open_loop_control_enabled and frame['raw_wave'] is not None:
+                    # 仅当信号超过阈值时才触发，减少不必要的计算
+                    if abs(frame['raw_wave']) > self.eeg_threshold:
+                        self.trigger_stimulation()
                 
                 # 实时频带提取
                 self.band_extraction_counter += 1
@@ -316,9 +355,20 @@ class EEGSystem(QObject):
             
             # 关闭通道1刺激
             self.stim_controller.ch1_off()
+            # 重置刺激状态，允许再次触发开环刺激
+            self.stimulation_active = False
+            # 清理定时器
+            if self.stimulation_timer is not None:
+                self.stimulation_timer.cancel()
+                self.stimulation_timer = None
             self.gui.log_status("已关闭通道1刺激")
         except Exception as e:
             self.gui.show_error(f"关闭通道1刺激失败: {str(e)}")
+            # 无论如何都要重置状态
+            self.stimulation_active = False
+            if self.stimulation_timer is not None:
+                self.stimulation_timer.cancel()
+                self.stimulation_timer = None
     
     def on_ch2_on_clicked(self):
         """通道2开启"""
@@ -348,18 +398,121 @@ class EEGSystem(QObject):
             
             # 关闭通道2刺激
             self.stim_controller.ch2_off()
+            # 重置刺激状态，允许再次触发开环刺激
+            self.stimulation_active = False
+            # 清理定时器
+            if self.stimulation_timer is not None:
+                self.stimulation_timer.cancel()
+                self.stimulation_timer = None
             self.gui.log_status("已关闭通道2刺激")
         except Exception as e:
             self.gui.show_error(f"关闭通道2刺激失败: {str(e)}")
+            # 无论如何都要重置状态
+            self.stimulation_active = False
+            if self.stimulation_timer is not None:
+                self.stimulation_timer.cancel()
+                self.stimulation_timer = None
+    
+    def on_open_loop_toggled(self, checked):
+        """开环控制开关状态改变"""
+        self.open_loop_control_enabled = checked
+        status = "开启" if checked else "关闭"
+        self.gui.log_status(f"开环控制已{status}")
+    
+    def on_threshold_value_changed(self, value):
+        """阈值设置改变"""
+        self.eeg_threshold = value
+        # 更新GUI上的阈值线
+        self.gui.add_threshold_line(value)
+        self.gui.log_status(f"EEG信号阈值已设置为: {value}")
+    
+    def trigger_stimulation(self):
+        """触发电刺激并启动10秒定时器"""
+        try:
+            if not self.is_stim_connected:
+                self.gui.log_status("开环控制: 刺激器未连接，无法触发刺激")
+                return
+            
+            # 确保前一个定时器已停止和清理
+            if self.stimulation_timer is not None:
+                self.stimulation_timer.cancel()
+                self.stimulation_timer = None
+            
+            # 设置强度为1
+            self.stim_controller.set_intensity1(1)
+            self.stim_controller.set_intensity2(1)
+            
+            # 开启双通道刺激
+            self.stim_controller.ch1_on()
+            self.stim_controller.ch2_on()
+            
+            self.stimulation_active = True
+            self.gui.log_status("开环控制: 检测到EEG信号超过阈值，触发10秒电刺激")
+            
+            # 使用threading.Timer代替QTimer，避免Qt事件循环问题
+            import threading
+            self.stimulation_timer = threading.Timer(10.0, self.stop_stimulation)
+            self.stimulation_timer.start()
+            self.gui.log_status(f"开环控制: 10秒定时器已启动，定时器对象: {id(self.stimulation_timer)}")
+        except Exception as e:
+            self.gui.log_status(f"开环控制: 触发刺激失败: {str(e)}")
+            # 无论如何都要重置状态
+            self.stimulation_active = False
+    
+    def stop_stimulation(self):
+        """停止电刺激"""
+        try:
+            self.gui.log_status(f"开环控制: 开始执行停止刺激方法，当前状态: stimulation_active={self.stimulation_active}, timer={id(self.stimulation_timer) if self.stimulation_timer else None}")
+            
+            # 停止刺激 - 使用多重保障机制
+            if self.is_stim_connected and self.stim_controller:
+                # 1. 先尝试单独关闭每个通道
+                self.stim_controller.ch1_off()
+                self.stim_controller.ch2_off()
+                # 2. 立即调用all_off确保所有通道都被关闭
+                self.stim_controller.all_off()
+                # 3. 再次调用all_off作为最后的保障
+                self.stim_controller.all_off()
+            
+            # 重置状态标志
+            self.stimulation_active = False
+            
+            # 清理定时器
+            if self.stimulation_timer is not None:
+                self.stimulation_timer.cancel()
+                self.stimulation_timer = None
+            
+            self.gui.log_status("开环控制: 10秒电刺激已停止，系统就绪等待下一次触发")
+        except Exception as e:
+            self.gui.log_status(f"开环控制: 停止刺激失败: {str(e)}")
+            # 无论如何都要强制重置所有状态
+            self.stimulation_active = False
+            if self.stimulation_timer is not None:
+                self.stimulation_timer.cancel()
+                self.stimulation_timer = None
     
     def on_stim_stop_clicked(self):
         """停止所有刺激"""
         try:
             if self.is_stim_connected and self.stim_controller:
                 self.stim_controller.all_off()
-                self.gui.log_status("已停止所有刺激")
+                
+            # 重置刺激状态，允许再次触发开环刺激
+            self.stimulation_active = False
+            
+            # 清理定时器 - 使用threading.Timer的cancel方法
+            if self.stimulation_timer is not None:
+                self.stimulation_timer.cancel()
+                self.stimulation_timer = None
+            
+            self.gui.log_status("已停止所有刺激，开环控制状态已重置")
         except Exception as e:
             self.gui.show_error(f"停止刺激失败: {str(e)}")
+            # 无论如何都要重置状态
+            self.stimulation_active = False
+            if self.stimulation_timer is not None:
+                self.stimulation_timer.cancel()
+                self.stimulation_timer = None
     
     def run(self):
         """运行系统"""

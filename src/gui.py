@@ -6,7 +6,7 @@ from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
     QLabel, QPushButton, QComboBox, QLineEdit, QFileDialog, 
     QDateTimeEdit, QGroupBox, QGridLayout, QTextEdit, QProgressBar,
-    QSpinBox
+    QSpinBox, QCheckBox
 )
 from PyQt5.QtCore import Qt, QDateTime, QTimer, pyqtSignal
 from PyQt5.QtGui import QFont
@@ -27,6 +27,9 @@ class EEGGUI(QMainWindow):
     ch2_on = pyqtSignal()
     ch2_off = pyqtSignal()
     stop_all_stimulation = pyqtSignal()
+    # 开环控制相关信号
+    open_loop_control_toggled = pyqtSignal(bool)
+    threshold_value_changed = pyqtSignal(int)
     # 用于线程安全的GUI更新
     update_data_log = pyqtSignal(str)
     update_status_log = pyqtSignal(str)
@@ -111,7 +114,7 @@ class EEGGUI(QMainWindow):
         # 初始化绘图数据
         self.plot_update_timer = QTimer()
         self.plot_update_timer.timeout.connect(self.update_plots)
-        self.plot_update_timer.start(30)  # 提高更新频率到33Hz
+        self.plot_update_timer.start(100)  # 降低更新频率到10Hz，减少CPU占用
         
         # 柱状图更新定时器
         self.bar_update_timer = QTimer()
@@ -275,10 +278,31 @@ class EEGGUI(QMainWindow):
         self.ch2_off_btn.setEnabled(False)
         stimulation_layout.addWidget(self.ch2_off_btn, 2, 3)
         
+        # 停止所有刺激按钮
         self.stim_stop_btn = QPushButton("停止所有刺激")
         self.stim_stop_btn.clicked.connect(self.on_stim_stop_clicked)
         self.stim_stop_btn.setEnabled(False)
         stimulation_layout.addWidget(self.stim_stop_btn, 3, 0, 1, 6)
+        
+        # 开环控制设置
+        open_loop_group = QGroupBox("开环控制")
+        open_loop_layout = QGridLayout()
+        
+        # 开环控制开关
+        self.open_loop_checkbox = QCheckBox("启用开环控制")
+        self.open_loop_checkbox.clicked.connect(self.on_open_loop_toggled)
+        open_loop_layout.addWidget(self.open_loop_checkbox, 0, 0, 1, 2)
+        
+        # 阈值设置
+        open_loop_layout.addWidget(QLabel("EEG信号阈值:"), 1, 0)
+        self.threshold_spin = QSpinBox()
+        self.threshold_spin.setRange(0, 2000)
+        self.threshold_spin.setValue(500)
+        self.threshold_spin.valueChanged.connect(self.on_threshold_changed)
+        open_loop_layout.addWidget(self.threshold_spin, 1, 1)
+        
+        open_loop_group.setLayout(open_loop_layout)
+        stimulation_layout.addWidget(open_loop_group, 4, 0, 1, 6)
         
         stimulation_group.setLayout(stimulation_layout)
         main_layout.addWidget(stimulation_group)
@@ -559,6 +583,40 @@ class EEGGUI(QMainWindow):
         """停止所有刺激 - 发出信号"""
         self.stop_all_stimulation.emit()
     
+    def on_open_loop_toggled(self, checked):
+        """开环控制开关状态改变 - 发出信号"""
+        self.open_loop_control_toggled.emit(checked)
+    
+    def on_threshold_changed(self, value):
+        """阈值设置改变 - 发出信号"""
+        self.threshold_value_changed.emit(value)
+    
+    def add_threshold_line(self, threshold_value):
+        """在EEG信号图上添加或更新阈值线"""
+        # 确保raw_plot_widget已初始化
+        if hasattr(self, 'raw_plot_widget'):
+            # 如果阈值线不存在，创建它
+            if not hasattr(self, 'threshold_line') or self.threshold_line is None:
+                # 移除所有已存在的InfiniteLine对象（阈值线）
+                for item in list(self.raw_plot_widget.items()):
+                    if isinstance(item, pg.InfiniteLine):
+                        self.raw_plot_widget.removeItem(item)
+                # 创建新的阈值线
+                self.threshold_line = pg.InfiniteLine(
+                    pos=threshold_value,
+                    angle=0,
+                    pen=pg.mkPen(color='r', width=2, style=Qt.DashLine),
+                    name='threshold_line',
+                    label=f'阈值: {threshold_value}',
+                    labelOpts={'position': 0.95, 'color': 'r'}
+                )
+                self.raw_plot_widget.addItem(self.threshold_line)
+            else:
+                # 仅当阈值值改变时才更新阈值线
+                if self.threshold_line.pos() != threshold_value:
+                    self.threshold_line.setPos(threshold_value)
+                    self.threshold_line.setLabel(f'阈值: {threshold_value}')
+    
     def update_stimulation_status(self, is_connected):
         """更新刺激器连接状态"""
         if is_connected:
@@ -712,7 +770,14 @@ class EEGGUI(QMainWindow):
         smoothed_raw = self.apply_smoothing(self.raw_wave_buffer)
         self.raw_wave_curve.setData(time_array, smoothed_raw)
         
-        # 更新频带功率值（用于柱状图）
+        # 仅在update_bars方法中更新频带功率值，避免重复计算
+        # 移除信号质量标签位置的重复设置
+        # 移除不必要的阈值线重复绘制
+        # 这些优化减少了每次更新的计算和渲染开销
+    
+    def update_bars(self):
+        """更新频带功率柱状图"""
+        # 首先更新频带功率值
         for band in self.frequency_bands.keys():
             # 计算最近100个点的均方根作为功率值
             recent_data = self.band_buffers[band][-100:]
@@ -721,14 +786,7 @@ class EEGGUI(QMainWindow):
                 rms_value = np.sqrt(np.mean(np.square(recent_data)))
                 self.band_power_values[band] = rms_value
         
-        # 更新信号质量指示器位置
-        self.signal_quality_label.setPos(
-            0, 
-            self.raw_plot_widget.viewRange()[1][1]
-        )
-    
-    def update_bars(self):
-        """更新频带功率柱状图"""
+        # 然后更新柱状图
         for i, band in enumerate(self.band_names):
             # 获取当前频带功率值
             power_value = self.band_power_values[band]

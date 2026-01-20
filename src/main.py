@@ -12,6 +12,7 @@ from gui import EEGGUI
 from serial_comm import SerialCommunication
 from eeg_parser import EEGDataParser
 from data_preprocessor import EEGDataPreprocessor
+from real_time_stimulation_control import RealTimeStimulationController
 
 class EEGSystem(QObject):
     def __init__(self):
@@ -20,8 +21,9 @@ class EEGSystem(QObject):
         # 初始化各模块
         self.gui = EEGGUI()
         self.serial_comm = SerialCommunication()
-        self.eeg_parser = EEGDataParser()
+        self.eeg_parser = EEGDataParser(num_channels=1, sample_rate=512)  # TGAM设备为1通道，512Hz采样率
         self.preprocessor = EEGDataPreprocessor()
+        self.stim_controller = None  # 电刺激控制器，将在连接时初始化
         
         # 连接信号
         self.connect_signals()
@@ -34,22 +36,35 @@ class EEGSystem(QObject):
         self.save_dir = None
         self.acquisition_config = None
         
+        # 电刺激状态变量
+        self.is_stim_connected = False
+        
         # 数据采集线程
         self.acquisition_thread = None
         
         # 实时频带提取相关
         self.real_time_buffer = []
-        self.real_time_buffer_size = 250  # 1秒数据用于实时频带提取
+        self.real_time_buffer_size = 512  # 1秒数据用于实时频带提取（512Hz采样率）
         self.band_extraction_counter = 0
-        self.band_extraction_interval = 50  # 每50个数据点提取一次频带
+        self.band_extraction_interval = 100  # 每100个数据点提取一次频带
     
     def connect_signals(self):
         """连接GUI信号"""
+        # EEG相关信号
         self.gui.connect_serial.connect(self.connect_serial)
         self.gui.disconnect_serial.connect(self.disconnect_serial)
         self.gui.start_acquisition.connect(self.start_acquisition)
         self.gui.stop_acquisition.connect(self.stop_acquisition)
         self.gui.save_data.connect(self.save_data)
+        
+        # 电刺激相关信号
+        self.gui.connect_stimulator.connect(self.on_stim_connect_clicked)
+        self.gui.disconnect_stimulator.connect(self.on_stim_disconnect_clicked)
+        self.gui.ch1_on.connect(self.on_ch1_on_clicked)
+        self.gui.ch1_off.connect(self.on_ch1_off_clicked)
+        self.gui.ch2_on.connect(self.on_ch2_on_clicked)
+        self.gui.ch2_off.connect(self.on_ch2_off_clicked)
+        self.gui.stop_all_stimulation.connect(self.on_stim_stop_clicked)
     
     @pyqtSlot(str, int)
     def connect_serial(self, port, baudrate):
@@ -235,6 +250,116 @@ class EEGSystem(QObject):
         except Exception as e:
             self.gui.show_error(f"保存数据失败: {str(e)}")
             self.gui.log_status(f"保存数据失败: {str(e)}")
+    
+    # 电刺激控制方法
+    def on_stim_connect_clicked(self):
+        """连接刺激器"""
+        try:
+            # 获取刺激器端口
+            stim_port = self.gui.stim_port_combo.currentText()
+            
+            # 初始化刺激器控制器
+            self.stim_controller = RealTimeStimulationController(
+                port=stim_port, 
+                baudrate=115200
+            )
+            
+            # 连接刺激器
+            success = self.stim_controller.connect()
+            if success:
+                # 开始监听串口数据
+                self.stim_controller.start_listening()
+                self.is_stim_connected = True
+                self.gui.update_stimulation_status(True)
+                self.gui.log_status(f"成功连接到刺激器，端口: {stim_port}")
+            else:
+                self.gui.show_error(f"无法连接到刺激器，端口: {stim_port}")
+        except Exception as e:
+            self.gui.show_error(f"连接刺激器失败: {str(e)}")
+    
+    def on_stim_disconnect_clicked(self):
+        """断开刺激器"""
+        try:
+            if self.stim_controller:
+                self.stim_controller.disconnect()
+                self.is_stim_connected = False
+                self.gui.update_stimulation_status(False)
+                self.gui.log_status("已断开与刺激器的连接")
+        except Exception as e:
+            self.gui.show_error(f"断开刺激器失败: {str(e)}")
+    
+    def on_ch1_on_clicked(self):
+        """通道1开启"""
+        try:
+            if not self.is_stim_connected:
+                self.gui.show_error("请先连接刺激器")
+                return
+            
+            # 获取刺激参数
+            ch1_intensity = self.gui.ch1_intensity_spin.value()
+            
+            # 设置刺激参数
+            self.stim_controller.set_intensity1(ch1_intensity)
+            
+            # 开启通道1刺激
+            self.stim_controller.ch1_on()
+            self.gui.log_status(f"已开启通道1刺激，强度: {ch1_intensity}")
+        except Exception as e:
+            self.gui.show_error(f"开启通道1刺激失败: {str(e)}")
+    
+    def on_ch1_off_clicked(self):
+        """通道1关闭"""
+        try:
+            if not self.is_stim_connected:
+                self.gui.show_error("请先连接刺激器")
+                return
+            
+            # 关闭通道1刺激
+            self.stim_controller.ch1_off()
+            self.gui.log_status("已关闭通道1刺激")
+        except Exception as e:
+            self.gui.show_error(f"关闭通道1刺激失败: {str(e)}")
+    
+    def on_ch2_on_clicked(self):
+        """通道2开启"""
+        try:
+            if not self.is_stim_connected:
+                self.gui.show_error("请先连接刺激器")
+                return
+            
+            # 获取刺激参数
+            ch2_intensity = self.gui.ch2_intensity_spin.value()
+            
+            # 设置刺激参数
+            self.stim_controller.set_intensity2(ch2_intensity)
+            
+            # 开启通道2刺激
+            self.stim_controller.ch2_on()
+            self.gui.log_status(f"已开启通道2刺激，强度: {ch2_intensity}")
+        except Exception as e:
+            self.gui.show_error(f"开启通道2刺激失败: {str(e)}")
+    
+    def on_ch2_off_clicked(self):
+        """通道2关闭"""
+        try:
+            if not self.is_stim_connected:
+                self.gui.show_error("请先连接刺激器")
+                return
+            
+            # 关闭通道2刺激
+            self.stim_controller.ch2_off()
+            self.gui.log_status("已关闭通道2刺激")
+        except Exception as e:
+            self.gui.show_error(f"关闭通道2刺激失败: {str(e)}")
+    
+    def on_stim_stop_clicked(self):
+        """停止所有刺激"""
+        try:
+            if self.is_stim_connected and self.stim_controller:
+                self.stim_controller.all_off()
+                self.gui.log_status("已停止所有刺激")
+        except Exception as e:
+            self.gui.show_error(f"停止刺激失败: {str(e)}")
     
     def run(self):
         """运行系统"""

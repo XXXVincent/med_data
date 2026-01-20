@@ -4,7 +4,7 @@ import mne
 import pyedflib
 
 class EEGDataPreprocessor:
-    def __init__(self, sample_rate=250):
+    def __init__(self, sample_rate=512):
         self.sample_rate = sample_rate
         self.channels = [f'EEG{i+1}' for i in range(1)]  # 默认1通道
         

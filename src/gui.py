@@ -5,7 +5,8 @@ import numpy as np
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
     QLabel, QPushButton, QComboBox, QLineEdit, QFileDialog, 
-    QDateTimeEdit, QGroupBox, QGridLayout, QTextEdit, QProgressBar
+    QDateTimeEdit, QGroupBox, QGridLayout, QTextEdit, QProgressBar,
+    QSpinBox
 )
 from PyQt5.QtCore import Qt, QDateTime, QTimer, pyqtSignal
 from PyQt5.QtGui import QFont
@@ -18,6 +19,14 @@ class EEGGUI(QMainWindow):
     save_data = pyqtSignal(str)
     connect_serial = pyqtSignal(str, int)
     disconnect_serial = pyqtSignal()
+    # 电刺激相关信号
+    connect_stimulator = pyqtSignal(str)
+    disconnect_stimulator = pyqtSignal()
+    ch1_on = pyqtSignal()
+    ch1_off = pyqtSignal()
+    ch2_on = pyqtSignal()
+    ch2_off = pyqtSignal()
+    stop_all_stimulation = pyqtSignal()
     # 用于线程安全的GUI更新
     update_data_log = pyqtSignal(str)
     update_status_log = pyqtSignal(str)
@@ -207,7 +216,74 @@ class EEGGUI(QMainWindow):
         data_group.setLayout(data_layout)
         main_layout.addWidget(data_group)
         
-        # 5. 状态信息区域
+        # 5. 电刺激控制区域
+        stimulation_group = QGroupBox("电刺激控制")
+        stimulation_layout = QGridLayout()
+        
+        # 电刺激串口设置
+        stimulation_layout.addWidget(QLabel("刺激端口:"), 0, 0)
+        self.stim_port_combo = QComboBox()
+        stimulation_layout.addWidget(self.stim_port_combo, 0, 1)
+        
+        self.stim_connect_btn = QPushButton("连接刺激器")
+        self.stim_connect_btn.clicked.connect(self.on_stim_connect_clicked)
+        stimulation_layout.addWidget(self.stim_connect_btn, 0, 2)
+        
+        self.stim_disconnect_btn = QPushButton("断开刺激器")
+        self.stim_disconnect_btn.clicked.connect(self.on_stim_disconnect_clicked)
+        self.stim_disconnect_btn.setEnabled(False)
+        stimulation_layout.addWidget(self.stim_disconnect_btn, 0, 3)
+        
+        # 刺激器状态显示
+        self.stim_status = QLabel("刺激器未连接")
+        self.stim_status.setStyleSheet("color: red")
+        stimulation_layout.addWidget(self.stim_status, 0, 4, 1, 2)
+        
+        # 通道1控制
+        stimulation_layout.addWidget(QLabel("通道1强度:"), 1, 0)
+        self.ch1_intensity_spin = QSpinBox()
+        self.ch1_intensity_spin.setRange(0, 255)
+        self.ch1_intensity_spin.setValue(20)
+        stimulation_layout.addWidget(self.ch1_intensity_spin, 1, 1)
+        
+        # 通道1开关按钮
+        self.ch1_on_btn = QPushButton("通道1开")
+        self.ch1_on_btn.clicked.connect(self.on_ch1_on_clicked)
+        self.ch1_on_btn.setEnabled(False)
+        stimulation_layout.addWidget(self.ch1_on_btn, 1, 2)
+        
+        self.ch1_off_btn = QPushButton("通道1关")
+        self.ch1_off_btn.clicked.connect(self.on_ch1_off_clicked)
+        self.ch1_off_btn.setEnabled(False)
+        stimulation_layout.addWidget(self.ch1_off_btn, 1, 3)
+        
+        # 通道2控制
+        stimulation_layout.addWidget(QLabel("通道2强度:"), 2, 0)
+        self.ch2_intensity_spin = QSpinBox()
+        self.ch2_intensity_spin.setRange(0, 255)
+        self.ch2_intensity_spin.setValue(40)
+        stimulation_layout.addWidget(self.ch2_intensity_spin, 2, 1)
+        
+        # 通道2开关按钮
+        self.ch2_on_btn = QPushButton("通道2开")
+        self.ch2_on_btn.clicked.connect(self.on_ch2_on_clicked)
+        self.ch2_on_btn.setEnabled(False)
+        stimulation_layout.addWidget(self.ch2_on_btn, 2, 2)
+        
+        self.ch2_off_btn = QPushButton("通道2关")
+        self.ch2_off_btn.clicked.connect(self.on_ch2_off_clicked)
+        self.ch2_off_btn.setEnabled(False)
+        stimulation_layout.addWidget(self.ch2_off_btn, 2, 3)
+        
+        self.stim_stop_btn = QPushButton("停止所有刺激")
+        self.stim_stop_btn.clicked.connect(self.on_stim_stop_clicked)
+        self.stim_stop_btn.setEnabled(False)
+        stimulation_layout.addWidget(self.stim_stop_btn, 3, 0, 1, 6)
+        
+        stimulation_group.setLayout(stimulation_layout)
+        main_layout.addWidget(stimulation_group)
+        
+        # 7. 状态信息区域
         status_group = QGroupBox("状态信息")
         status_layout = QVBoxLayout()
         
@@ -299,6 +375,138 @@ class EEGGUI(QMainWindow):
             self.band_bar_labels.append(label)
             # 初始位置设置
             label.setPos(self.band_positions[i], 0)
+        
+        
+    
+    def setup_stimulation_visualization(self):
+        """设置刺激波形和强度可视化"""
+        # 初始化刺激波形曲线
+        self.stim_waveform_curve = self.stim_waveform_widget.plot(
+            pen=pg.mkPen(color='b', width=2),
+            name='刺激波形'
+        )
+        
+        # 初始化通道1强度曲线
+        self.ch1_intensity_curve = self.ch1_intensity_display.plot(
+            pen=pg.mkPen(color='r', width=2),
+            name='通道1强度'
+        )
+        
+        # 初始化通道2强度曲线
+        self.ch2_intensity_curve = self.ch2_intensity_display.plot(
+            pen=pg.mkPen(color='g', width=2),
+            name='通道2强度'
+        )
+        
+        # 初始化数据缓冲区
+        self.stim_waveform_data = []
+        self.ch1_intensity_data = []
+        self.ch2_intensity_data = []
+        self.time_data = []
+        self.max_data_points = 1000  # 最大数据点数量
+        
+        # 模拟波形数据，用于初始显示
+        self.generate_sample_stim_waveform()
+    
+    def generate_sample_stim_waveform(self):
+        """生成示例刺激波形，用于初始显示"""
+        # 生成时间轴
+        time_ms = np.linspace(0, 1000, 1000)  # 1秒，1000个点
+        
+        # 生成示例波形（方波）
+        freq = 10  # 10Hz
+        waveform = np.zeros_like(time_ms)
+        for i, t in enumerate(time_ms):
+            if (t * freq / 1000) % 1 < 0.5:
+                waveform[i] = 1.0
+            else:
+                waveform[i] = 0.0
+        
+        # 更新波形显示
+        self.stim_waveform_curve.setData(time_ms, waveform)
+        
+        # 生成示例强度数据
+        ch1_intensity = np.ones_like(time_ms) * 50  # 通道1强度50
+        ch2_intensity = np.ones_like(time_ms) * 70  # 通道2强度70
+        
+        # 更新强度显示
+        self.ch1_intensity_curve.setData(time_ms, ch1_intensity)
+        self.ch2_intensity_curve.setData(time_ms, ch2_intensity)
+    
+    def update_stim_waveform(self, waveform_data, time_data):
+        """更新刺激波形"""
+        self.stim_waveform_curve.setData(time_data, waveform_data)
+    
+    def update_ch1_intensity(self, intensity_data, time_data):
+        """更新通道1强度"""
+        self.ch1_intensity_curve.setData(time_data, intensity_data)
+    
+    def update_ch2_intensity(self, intensity_data, time_data):
+        """更新通道2强度"""
+        self.ch2_intensity_curve.setData(time_data, intensity_data)
+    
+    def on_serial_data_received(self, data):
+        """处理接收到的串口数据"""
+        # 解析串口数据，更新刺激可视化
+        try:
+            # 记录接收到的数据
+            self.log_status(f"接收到串口数据: {data}")
+            
+            # 如果data是bytes类型，转换为字符串
+            if isinstance(data, bytes):
+                data_str = data.decode('utf-8', errors='ignore')
+            else:
+                data_str = str(data)
+            
+            # 检查数据格式是否正确
+            if data_str.startswith('<STATUS,') and data_str.endswith('\r\n>'):
+                # 提取状态信息
+                status_info = data_str[8:-3]  # 去掉<STATUS,和\r\n>
+                status_parts = status_info.split(',')
+                
+                if len(status_parts) == 6:
+                    # 解析各个参数
+                    ch1_state = int(status_parts[0])
+                    ch2_state = int(status_parts[1])
+                    ch1_intensity = int(status_parts[2])
+                    ch2_intensity = int(status_parts[3])
+                    frequency = int(status_parts[4])
+                    waveform_type = int(status_parts[5])
+                    
+                    self.log_status(f"解析状态信息 - 通道1: {'开启' if ch1_state else '关闭'}, 强度: {ch1_intensity} | 通道2: {'开启' if ch2_state else '关闭'}, 强度: {ch2_intensity} | 频率: {frequency}Hz | 波形: {waveform_type}")
+                    
+                    # 生成当前时间轴
+                    time_ms = np.linspace(0, 1000, 1000)  # 1秒，1000个点
+                    
+                    # 根据波形类型生成波形
+                    if waveform_type == 1:  # 方波
+                        waveform = np.zeros_like(time_ms)
+                        for i, t in enumerate(time_ms):
+                            if (t * frequency / 1000) % 1 < 0.5:
+                                waveform[i] = 1.0 if (ch1_state or ch2_state) else 0.0
+                            else:
+                                waveform[i] = 0.0
+                    else:  # 默认方波
+                        waveform = np.zeros_like(time_ms)
+                        for i, t in enumerate(time_ms):
+                            if (t * frequency / 1000) % 1 < 0.5:
+                                waveform[i] = 1.0 if (ch1_state or ch2_state) else 0.0
+                            else:
+                                waveform[i] = 0.0
+                    
+                    # 更新波形显示
+                    self.update_stim_waveform(time_ms, waveform)
+                    
+                    # 生成强度数据
+                    ch1_intensity_data = np.ones_like(time_ms) * ch1_intensity
+                    ch2_intensity_data = np.ones_like(time_ms) * ch2_intensity
+                    
+                    # 更新强度显示
+                    self.update_ch1_intensity(time_ms, ch1_intensity_data)
+                    self.update_ch2_intensity(time_ms, ch2_intensity_data)
+            
+        except Exception as e:
+            self.log_status(f"解析串口数据失败: {str(e)}")
     
     def setup_timer(self):
         """设置定时器，用于更新界面元素"""
@@ -307,14 +515,74 @@ class EEGGUI(QMainWindow):
         self.timer.start(1000)  # 每秒更新一次
     
     def update_serial_ports(self):
-        """更新可用串口列表"""
+        """更新可用串口列表，包括刺激器端口"""
         from serial_comm import SerialCommunication
         serial_comm = SerialCommunication()
         ports = serial_comm.get_available_ports()
         
+        # 更新EEG串口列表
         self.serial_combo.clear()
         self.serial_combo.addItems(ports)
         self.log_status(f"可用串口: {ports}")
+        
+        # 更新刺激器串口列表
+        self.stim_port_combo.clear()
+        self.stim_port_combo.addItems(ports)
+        
+    # 电刺激控制方法 - 发出信号
+    def on_stim_connect_clicked(self):
+        """连接刺激器 - 发出信号"""
+        stim_port = self.stim_port_combo.currentText()
+        self.connect_stimulator.emit(stim_port)
+    
+    def on_stim_disconnect_clicked(self):
+        """断开刺激器 - 发出信号"""
+        self.disconnect_stimulator.emit()
+    
+    def on_ch1_on_clicked(self):
+        """通道1开 - 发出信号"""
+        self.ch1_on.emit()
+    
+    def on_ch1_off_clicked(self):
+        """通道1关 - 发出信号"""
+        self.ch1_off.emit()
+    
+    def on_ch2_on_clicked(self):
+        """通道2开 - 发出信号"""
+        self.ch2_on.emit()
+    
+    def on_ch2_off_clicked(self):
+        """通道2关 - 发出信号"""
+        self.ch2_off.emit()
+    
+    def on_stim_stop_clicked(self):
+        """停止所有刺激 - 发出信号"""
+        self.stop_all_stimulation.emit()
+    
+    def update_stimulation_status(self, is_connected):
+        """更新刺激器连接状态"""
+        if is_connected:
+            self.stim_connect_btn.setEnabled(False)
+            self.stim_disconnect_btn.setEnabled(True)
+            self.ch1_on_btn.setEnabled(True)
+            self.ch1_off_btn.setEnabled(True)
+            self.ch2_on_btn.setEnabled(True)
+            self.ch2_off_btn.setEnabled(True)
+            self.stim_stop_btn.setEnabled(True)
+            self.stim_status.setText("刺激器已连接")
+            self.stim_status.setStyleSheet("color: green")
+            self.log_status("刺激器连接成功")
+        else:
+            self.stim_connect_btn.setEnabled(True)
+            self.stim_disconnect_btn.setEnabled(False)
+            self.ch1_on_btn.setEnabled(False)
+            self.ch1_off_btn.setEnabled(False)
+            self.ch2_on_btn.setEnabled(False)
+            self.ch2_off_btn.setEnabled(False)
+            self.stim_stop_btn.setEnabled(False)
+            self.stim_status.setText("刺激器未连接")
+            self.stim_status.setStyleSheet("color: red")
+            self.log_status("刺激器已断开")
     
     def on_connect_clicked(self):
         """连接串口"""

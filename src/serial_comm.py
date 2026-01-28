@@ -72,7 +72,9 @@ class SerialCommunication:
                 time.sleep(0.001)  # 短暂休眠，减少CPU占用
             except Exception as e:
                 print(f"读取串口数据失败: {e}")
-                break
+                # 发生异常时不中断循环，继续尝试读取数据
+                # 短暂休眠后继续，避免CPU占用过高
+                time.sleep(0.1)
     
     def get_available_ports(self):
         """获取可用串口列表"""

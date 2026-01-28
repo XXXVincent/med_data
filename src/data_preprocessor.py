@@ -119,7 +119,7 @@ class EEGDataPreprocessor:
             fmin=0.5,
             fmax=50.0,
             n_fft=int(self.sample_rate * 2),
-            n_overlap=int(self.sample_rate * 1.5)
+            n_overlap=int(self.sample_rate * 0.5)
         )
         
         # 计算各频带的平均功率

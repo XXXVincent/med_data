@@ -53,6 +53,17 @@ class EEGSystem(QObject):
         self.real_time_buffer_size = 512  # 1秒数据用于实时频带提取（512Hz采样率）
         self.band_extraction_counter = 0
         self.band_extraction_interval = 100  # 每100个数据点提取一次频带
+        
+        # EDF播放相关变量
+        self.edf_data = None
+        self.edf_sample_rate = None
+        self.edf_num_channels = None
+        self.edf_num_samples = None
+        self.edf_current_sample = 0
+        self.edf_playing = False
+        self.edf_paused = False
+        self.edf_playback_timer = None
+        self.edf_playback_speed = 1.0
     
     def connect_signals(self):
         """连接GUI信号"""
@@ -75,6 +86,12 @@ class EEGSystem(QObject):
         # 开环控制相关信号
         self.gui.open_loop_control_toggled.connect(self.on_open_loop_toggled)
         self.gui.threshold_value_changed.connect(self.on_threshold_value_changed)
+        
+        # EDF播放相关信号
+        self.gui.load_edf_file.connect(self.load_edf_file)
+        self.gui.play_edf.connect(self.play_edf_data)
+        self.gui.pause_edf.connect(self.pause_edf_data)
+        self.gui.stop_edf.connect(self.stop_edf_data)
     
     @pyqtSlot(str, int)
     def connect_serial(self, port, baudrate):
@@ -95,80 +112,84 @@ class EEGSystem(QObject):
     
     def on_data_received(self, raw_data):
         """处理接收到的数据"""
-        # 解析数据
-        parsed_frames = self.eeg_parser.parse_data(raw_data)
-        
-        # 处理解析后的数据
-        for frame in parsed_frames:
-            # 实时显示数据 - 适应TGAM解析器的数据格式
-            signal_quality = frame['signal_quality']
-            # 将信号质量数值转换为描述
-            if signal_quality is None:
-                quality_desc = "未检测"
-            elif signal_quality == 200:
-                quality_desc = "无信号"
-            elif signal_quality > 150:
-                quality_desc = "很差"
-            elif signal_quality > 100:
-                quality_desc = "较差"
-            elif signal_quality > 50:
-                quality_desc = "一般"
-            elif signal_quality > 0:
-                quality_desc = "良好"
-            else:
-                quality_desc = "优秀"
+        try:
+            # 解析数据
+            parsed_frames = self.eeg_parser.parse_data(raw_data)
             
-            # 优化：减少日志更新频率，每5个数据点记录一次
-            self.log_counter = getattr(self, 'log_counter', 0) + 1
-            if self.log_counter % 5 == 0:
-                display_str = f"原始波形: {frame['raw_wave']} | 信号质量: {signal_quality} ({quality_desc}) | "
-                display_str += f"心率: {frame['heart_rate']} | 时间戳: {frame['timestamp']}"
-                self.gui.log_data(display_str)
-                self.log_counter = 0
-            
-            # 更新GUI绘图
-            if frame['raw_wave'] is not None:
-                # 添加原始数据到GUI
-                self.gui.add_raw_data(frame['raw_wave'])
+            # 处理解析后的数据
+            for frame in parsed_frames:
+                # 实时显示数据 - 适应TGAM解析器的数据格式
+                signal_quality = frame['signal_quality']
+                # 将信号质量数值转换为描述
+                if signal_quality is None:
+                    quality_desc = "未检测"
+                elif signal_quality == 200:
+                    quality_desc = "无信号"
+                elif signal_quality > 150:
+                    quality_desc = "很差"
+                elif signal_quality > 100:
+                    quality_desc = "较差"
+                elif signal_quality > 50:
+                    quality_desc = "一般"
+                elif signal_quality > 0:
+                    quality_desc = "良好"
+                else:
+                    quality_desc = "优秀"
                 
-                # 开环控制逻辑：检测EEG信号是否超过阈值
-                # 优化：在开环控制启用时进行检查，无论是否有刺激活动
-                # 如果已经在刺激中，会延长刺激时间
-                if self.open_loop_control_enabled and frame['raw_wave'] is not None:
-                    # 仅当信号超过阈值时才触发，减少不必要的计算
-                    if abs(frame['raw_wave']) > self.eeg_threshold:
-                        self.trigger_stimulation()
+                # 优化：减少日志更新频率，每5个数据点记录一次
+                self.log_counter = getattr(self, 'log_counter', 0) + 1
+                if self.log_counter % 5 == 0:
+                    display_str = f"原始波形: {frame['raw_wave']} | 信号质量: {signal_quality} ({quality_desc}) | "
+                    display_str += f"心率: {frame['heart_rate']} | 时间戳: {frame['timestamp']}"
+                    self.gui.log_data(display_str)
+                    self.log_counter = 0
                 
-                # 实时频带提取
-                self.band_extraction_counter += 1
-                
-                # 将数据添加到实时缓冲区
-                self.real_time_buffer.append(frame['raw_wave'])
-                if len(self.real_time_buffer) > self.real_time_buffer_size:
-                    self.real_time_buffer.pop(0)
-                
-                # 定期提取频带（每50个数据点）
-                if self.band_extraction_counter >= self.band_extraction_interval and len(self.real_time_buffer) >= self.real_time_buffer_size:
-                    self.band_extraction_counter = 0
+                # 更新GUI绘图
+                if frame['raw_wave'] is not None:
+                    # 添加原始数据到GUI
+                    self.gui.add_raw_data(frame['raw_wave'])
                     
-                    # 转换为numpy数组并预处理
-                    buffer_array = np.array(self.real_time_buffer).reshape(-1, 1)
+                    # 开环控制逻辑：检测EEG信号是否超过阈值
+                    # 优化：在开环控制启用时进行检查，无论是否有刺激活动
+                    # 如果已经在刺激中，会延长刺激时间
+                    if self.open_loop_control_enabled and frame['raw_wave'] is not None:
+                        # 仅当信号超过阈值时才触发，减少不必要的计算
+                        if abs(frame['raw_wave']) > self.eeg_threshold:
+                            self.trigger_stimulation()
                     
-                    # 提取频带波形
-                    bandwaveforms = self.preprocessor.extract_bandwaveforms(buffer_array)
+                    # 实时频带提取
+                    self.band_extraction_counter += 1
                     
-                    # 获取最新的频带数据并发送到GUI
-                    for band, waveform in bandwaveforms.items():
-                        # 获取波形的最后一个值或平均值
-                        latest_value = waveform[-1, 0]
-                        self.gui.add_band_data(band, latest_value)
-            
-            if frame['signal_quality'] is not None:
-                self.gui.add_signal_quality(frame['signal_quality'])
-            
-            # 保存数据
-            if self.is_acquiring:
-                self.collected_data.append(frame)
+                    # 将数据添加到实时缓冲区
+                    self.real_time_buffer.append(frame['raw_wave'])
+                    if len(self.real_time_buffer) > self.real_time_buffer_size:
+                        self.real_time_buffer.pop(0)
+                    
+                    # 定期提取频带（每50个数据点）
+                    if self.band_extraction_counter >= self.band_extraction_interval and len(self.real_time_buffer) >= self.real_time_buffer_size:
+                        self.band_extraction_counter = 0
+                        
+                        # 转换为numpy数组并预处理
+                        buffer_array = np.array(self.real_time_buffer).reshape(-1, 1)
+                        
+                        # 提取频带波形
+                        bandwaveforms = self.preprocessor.extract_bandwaveforms(buffer_array)
+                        
+                        # 获取最新的频带数据并发送到GUI
+                        for band, waveform in bandwaveforms.items():
+                            # 获取波形的最后一个值或平均值
+                            latest_value = waveform[-1, 0]
+                            self.gui.add_band_data(band, latest_value)
+                
+                if frame['signal_quality'] is not None:
+                    self.gui.add_signal_quality(frame['signal_quality'])
+                
+                # 保存数据
+                if self.is_acquiring:
+                    self.collected_data.append(frame)
+        except Exception as e:
+            self.gui.log_status(f"处理数据时发生异常: {str(e)}")
+            # 继续执行，不中断数据采集
     
     @pyqtSlot(dict)
     def start_acquisition(self, config):
@@ -513,6 +534,114 @@ class EEGSystem(QObject):
             if self.stimulation_timer is not None:
                 self.stimulation_timer.cancel()
                 self.stimulation_timer = None
+    
+    def load_edf_file(self, file_path):
+        """加载EDF文件"""
+        try:
+            import mne
+            # 使用MNE库读取EDF文件
+            raw = mne.io.read_raw_edf(file_path, preload=True)
+            
+            # 获取数据信息
+            self.edf_data = raw.get_data()
+            self.edf_sample_rate = raw.info['sfreq']
+            self.edf_num_channels = raw.info['nchan']
+            self.edf_num_samples = raw.n_times
+            self.edf_current_sample = 0
+            
+            # 更新GUI状态
+            self.gui.update_edf_controls(True)
+            self.gui.log_status(f"成功加载EDF文件: {file_path}")
+            self.gui.log_status(f"EDF文件信息: {self.edf_num_channels}通道, {self.edf_sample_rate}Hz采样率, {self.edf_num_samples}个样本")
+            
+            return True
+        except Exception as e:
+            self.gui.show_error(f"加载EDF文件失败: {str(e)}")
+            self.gui.log_status(f"加载EDF文件失败: {str(e)}")
+            return False
+    
+    def play_edf_data(self):
+        """播放EDF数据"""
+        if self.edf_data is None:
+            self.gui.show_error("请先加载EDF文件")
+            return
+        
+        # 设置播放速度
+        self.edf_playback_speed = self.gui.speed_spin.value()
+        
+        # 计算每帧播放的时间间隔（毫秒）
+        frame_interval = int(1000 / (self.edf_sample_rate * self.edf_playback_speed))
+        
+        # 创建并启动播放定时器
+        self.edf_playing = True
+        self.edf_paused = False
+        
+        # 使用QTimer进行EDF播放
+        self.edf_playback_timer = QTimer()
+        self.edf_playback_timer.timeout.connect(self._edf_playback_loop)
+        self.edf_playback_timer.start(frame_interval)
+    
+    def pause_edf_data(self):
+        """暂停EDF播放"""
+        if self.edf_playing and self.edf_playback_timer:
+            self.edf_playing = False
+            self.edf_paused = True
+            self.edf_playback_timer.stop()
+    
+    def stop_edf_data(self):
+        """停止EDF播放"""
+        self.edf_playing = False
+        self.edf_paused = False
+        self.edf_current_sample = 0
+        
+        if self.edf_playback_timer:
+            self.edf_playback_timer.stop()
+            self.edf_playback_timer = None
+        
+        # 重置GUI状态
+        self.gui.update_edf_controls(True)
+        self.gui.update_edf_progress(0)
+    
+    def _edf_playback_loop(self):
+        """EDF播放循环"""
+        if not self.edf_playing or self.edf_current_sample >= self.edf_num_samples:
+            self.stop_edf_data()
+            self.gui.log_status("EDF数据播放完毕")
+            return
+        
+        # 获取当前样本数据
+        sample_data = self.edf_data[0, self.edf_current_sample]  # 只取第一通道
+        
+        # 添加数据到GUI
+        self.gui.add_raw_data(int(sample_data))
+        
+        # 更新实时缓冲区
+        self.real_time_buffer.append(int(sample_data))
+        if len(self.real_time_buffer) > self.real_time_buffer_size:
+            self.real_time_buffer.pop(0)
+        
+        # 实时频带提取
+        self.band_extraction_counter += 1
+        if self.band_extraction_counter >= self.band_extraction_interval and len(self.real_time_buffer) >= self.real_time_buffer_size:
+            self.band_extraction_counter = 0
+            
+            # 转换为numpy数组并预处理
+            buffer_array = np.array(self.real_time_buffer).reshape(-1, 1)
+            
+            # 提取频带波形
+            bandwaveforms = self.preprocessor.extract_bandwaveforms(buffer_array)
+            
+            # 获取最新的频带数据并发送到GUI
+            for band, waveform in bandwaveforms.items():
+                latest_value = waveform[-1, 0]
+                self.gui.add_band_data(band, latest_value)
+        
+        # 更新进度条
+        progress = int((self.edf_current_sample / self.edf_num_samples) * 100)
+        self.gui.update_edf_progress(progress)
+        
+        # 前进到下一个样本
+        self.edf_current_sample += 1
     
     def run(self):
         """运行系统"""

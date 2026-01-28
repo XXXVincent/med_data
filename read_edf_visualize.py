@@ -267,6 +267,6 @@ if __name__ == "__main__":
         edf_path = sys.argv[1]
     else:
         # 默认使用用户提供的EDF文件路径
-        edf_path = "D:\medbot\data_system\data\eeg_20260117_103109.edf"
+        edf_path = "D:\data_system\data\eeg_20260122_035734.edf"
     
     main(edf_path)

@@ -30,6 +30,12 @@ class EEGGUI(QMainWindow):
     # 开环控制相关信号
     open_loop_control_toggled = pyqtSignal(bool)
     threshold_value_changed = pyqtSignal(int)
+    # EDF播放相关信号
+    load_edf_file = pyqtSignal(str)
+    play_edf = pyqtSignal()
+    pause_edf = pyqtSignal()
+    stop_edf = pyqtSignal()
+    seek_edf = pyqtSignal(int)
     # 用于线程安全的GUI更新
     update_data_log = pyqtSignal(str)
     update_status_log = pyqtSignal(str)
@@ -177,7 +183,55 @@ class EEGGUI(QMainWindow):
         acquisition_group.setLayout(acquisition_layout)
         main_layout.addWidget(acquisition_group)
         
-        # 3. 控制按钮区域
+        # 3. EDF播放控制区域
+        edf_group = QGroupBox("EDF文件播放")
+        edf_layout = QGridLayout()
+        
+        # EDF文件选择
+        edf_layout.addWidget(QLabel("EDF文件:"), 0, 0)
+        self.edf_file_edit = QLineEdit()
+        edf_layout.addWidget(self.edf_file_edit, 0, 1)
+        
+        self.edf_browse_btn = QPushButton("浏览")
+        self.edf_browse_btn.clicked.connect(self.on_edf_browse_clicked)
+        edf_layout.addWidget(self.edf_browse_btn, 0, 2)
+        
+        self.load_edf_btn = QPushButton("加载EDF")
+        self.load_edf_btn.clicked.connect(self.on_load_edf_clicked)
+        edf_layout.addWidget(self.load_edf_btn, 0, 3)
+        
+        # 播放控制按钮
+        self.play_btn = QPushButton("播放")
+        self.play_btn.clicked.connect(self.on_play_clicked)
+        self.play_btn.setEnabled(False)
+        edf_layout.addWidget(self.play_btn, 1, 0)
+        
+        self.pause_btn = QPushButton("暂停")
+        self.pause_btn.clicked.connect(self.on_pause_clicked)
+        self.pause_btn.setEnabled(False)
+        edf_layout.addWidget(self.pause_btn, 1, 1)
+        
+        self.stop_btn = QPushButton("停止")
+        self.stop_btn.clicked.connect(self.on_stop_edf_clicked)
+        self.stop_btn.setEnabled(False)
+        edf_layout.addWidget(self.stop_btn, 1, 2)
+        
+        # 播放进度条
+        self.edf_progress = QProgressBar()
+        edf_layout.addWidget(self.edf_progress, 2, 0, 1, 4)
+        
+        # 播放速度控制
+        edf_layout.addWidget(QLabel("播放速度:"), 3, 0)
+        self.speed_spin = QSpinBox()
+        self.speed_spin.setRange(1, 10)
+        self.speed_spin.setValue(1)
+        self.speed_spin.setSuffix("x")
+        edf_layout.addWidget(self.speed_spin, 3, 1)
+        
+        edf_group.setLayout(edf_layout)
+        main_layout.addWidget(edf_group)
+        
+        # 4. 控制按钮区域
         control_layout = QHBoxLayout()
         
         self.start_btn = QPushButton("开始采集")
@@ -185,10 +239,10 @@ class EEGGUI(QMainWindow):
         self.start_btn.setEnabled(False)
         control_layout.addWidget(self.start_btn)
         
-        self.stop_btn = QPushButton("停止采集")
-        self.stop_btn.clicked.connect(self.on_stop_clicked)
-        self.stop_btn.setEnabled(False)
-        control_layout.addWidget(self.stop_btn)
+        self.stop_acq_btn = QPushButton("停止采集")
+        self.stop_acq_btn.clicked.connect(self.on_stop_clicked)
+        self.stop_acq_btn.setEnabled(False)
+        control_layout.addWidget(self.stop_acq_btn)
         
         self.save_btn = QPushButton("保存数据")
         self.save_btn.clicked.connect(self.on_save_clicked)
@@ -327,7 +381,7 @@ class EEGGUI(QMainWindow):
         
         # 配置原始波形绘图
         self.raw_plot_widget.setTitle("EEG原始波形")
-        self.raw_plot_widget.setLabel('left', '幅值')
+        self.raw_plot_widget.setLabel('left', '幅值 (μV)')
         self.raw_plot_widget.setLabel('bottom', '时间 (s)')
         self.raw_plot_widget.setYRange(-2000, 2000)  # 设置Y轴范围
         # 设置PlotWidget背景色
@@ -716,14 +770,62 @@ class EEGGUI(QMainWindow):
         """更新采集状态"""
         if is_acquiring:
             self.start_btn.setEnabled(False)
-            self.stop_btn.setEnabled(True)
+            self.stop_acq_btn.setEnabled(True)
             self.save_btn.setEnabled(False)
             self.log_status("开始数据采集")
         else:
             self.start_btn.setEnabled(True)
-            self.stop_btn.setEnabled(False)
+            self.stop_acq_btn.setEnabled(False)
             self.save_btn.setEnabled(True)
             self.log_status("停止数据采集")
+    
+    def on_edf_browse_clicked(self):
+        """浏览EDF文件"""
+        file_path, _ = QFileDialog.getOpenFileName(self, "选择EDF文件", "", "EDF Files (*.edf)")
+        if file_path:
+            self.edf_file_edit.setText(file_path)
+    
+    def on_load_edf_clicked(self):
+        """加载EDF文件"""
+        file_path = self.edf_file_edit.text()
+        if file_path:
+            self.load_edf_file.emit(file_path)
+            self.log_status(f"加载EDF文件: {file_path}")
+    
+    def on_play_clicked(self):
+        """播放EDF数据"""
+        self.play_edf.emit()
+        self.log_status("开始播放EDF数据")
+        # 更新按钮状态
+        self.play_btn.setEnabled(False)
+        self.pause_btn.setEnabled(True)
+        self.stop_btn.setEnabled(True)
+    
+    def on_pause_clicked(self):
+        """暂停EDF播放"""
+        self.pause_edf.emit()
+        self.log_status("暂停EDF数据播放")
+        # 更新按钮状态
+        self.play_btn.setEnabled(True)
+        self.pause_btn.setEnabled(False)
+    
+    def on_stop_edf_clicked(self):
+        """停止EDF播放"""
+        self.stop_edf.emit()
+        self.log_status("停止EDF数据播放")
+        # 更新按钮状态
+        self.play_btn.setEnabled(True)
+        self.pause_btn.setEnabled(False)
+        self.stop_btn.setEnabled(False)
+    
+    def update_edf_controls(self, is_loaded):
+        """更新EDF控制按钮状态"""
+        self.play_btn.setEnabled(is_loaded)
+        self.stop_btn.setEnabled(is_loaded)
+    
+    def update_edf_progress(self, progress):
+        """更新EDF播放进度"""
+        self.edf_progress.setValue(progress)
     
     def update_progress(self, progress):
         """更新进度条"""
@@ -769,6 +871,14 @@ class EEGGUI(QMainWindow):
         # 应用平滑处理并更新原始波形曲线
         smoothed_raw = self.apply_smoothing(self.raw_wave_buffer)
         self.raw_wave_curve.setData(time_array, smoothed_raw)
+        
+        # 动态调整Y轴范围，确保所有数据都能显示
+        if len(smoothed_raw) > 0:
+            min_val = np.min(smoothed_raw)
+            max_val = np.max(smoothed_raw)
+            # 添加10%的边距，使数据看起来更美观
+            margin = (max_val - min_val) * 0.1
+            self.raw_plot_widget.setYRange(min_val - margin, max_val + margin)
         
         # 仅在update_bars方法中更新频带功率值，避免重复计算
         # 移除信号质量标签位置的重复设置

@@ -6,6 +6,7 @@ import time
 import numpy as np
 import mne
 from scipy import signal
+from matplotlib.widgets import Button
 
 # 频带定义 - 使用半开区间避免边界重叠
 eeg_bands = {
@@ -48,14 +49,14 @@ class Parser:
         self.payloadSum = 0
         self.checksum = 0
         self.payload = bytearray(256)
-        self.raw_data = []  # 用于实时绘图的数据（最近1500个，约6秒）
+        self.raw_data = []  # 用于实时绘图的数据（最近2500个，约10秒）
         self.all_raw_data = []  # 用于保存的所有原始数据
         self.start_time = None  # 开始时间戳
         self.end_time = None  # 结束时间戳
         self.sample_rate = 250  # 默认采样率，后续会根据实际数据计算
         self.packet_count = 0  # 串口数据包计数器
         self.last_packet_count = 0  # 上次统计时的数据包计数
-        self.five_second_packets = 0  # 5秒内接收到的数据包数量
+        self.ten_second_packets = 0  # 10秒内接收到的数据包数量
 
     def parseByte(self, buffer):
         # 移除不必要的位运算，提高速度
@@ -129,9 +130,9 @@ class Parser:
                     # 记录开始时间
                     if self.start_time is None:
                         self.start_time = time.time()
-                    # 添加到实时绘图数据 - 保持至少5秒的数据（250Hz * 5s = 1250个样本）
+                    # 添加到实时绘图数据 - 保持至少10秒的数据（250Hz * 10s = 2500个样本）
                     self.raw_data.append(rawWaveData)
-                    if len(self.raw_data) > 1500:  # 保留6秒数据，显示5秒
+                    if len(self.raw_data) > 2500:  # 保留10秒数据
                         self.raw_data.pop(0)
                     # 添加到所有原始数据
                     self.all_raw_data.append(rawWaveData)
@@ -169,6 +170,10 @@ class TGAMReader:
         self.start_time = time.time()
         self.total_packets = 0
         self.total_data_points = 0
+        # SNR值
+        self.snr_value = 0
+        # SNR状态标志
+        self.snr_good = False
 
     def start(self):
         try:
@@ -277,66 +282,78 @@ def animate(i, reader, ax1, ax2, line, bars, text_labels, stats_text):
         # 计算实际采样率
         sample_rate = 250.0  # 使用估算的采样率，实际运行时可调整
         
-        # 更新原始数据图 - 使用秒作为横轴，固定显示5秒
-        display_seconds = 5
+        # 更新原始数据图 - 使用秒作为横轴，固定显示10秒
+        display_seconds = 10
         display_samples = int(display_seconds * sample_rate)
         
         # 确保数据长度至少为显示样本数
         display_data = data[-display_samples:] if len(data) >= display_samples else data
         
-        # 创建固定5秒的时间轴
+        # 创建固定10秒的时间轴
         time = np.arange(len(display_data)) / sample_rate
         
-        # 设置固定的5秒x轴范围
+        # 设置固定的10秒x轴范围
         ax1.set_xlim(0, display_seconds)
         
-        # 如果数据不足5秒，将曲线向右对齐
+        # 如果数据不足10秒，将曲线向右对齐
         if len(display_data) < display_samples:
-            # 创建5秒的数据数组，前面填充nan值
+            # 创建10秒的数据数组，前面填充nan值
             full_data = np.full(display_samples, np.nan)
             full_data[-len(display_data):] = display_data
             line.set_data(np.arange(display_samples) / sample_rate, full_data)
         else:
-            # 数据足够，直接显示最近5秒
+            # 数据足够，直接显示最近10秒
             line.set_data(time, display_data)
         
-        ax1.set_ylim(min(data) - 50, max(data) + 50)
+        # 每10秒自动调整纵轴范围（每200次动画更新，每次更新间隔50ms）
+        if i % 200 == 0:
+            # 计算最近10秒数据的最小值和最大值
+            if display_data:
+                min_val = np.nanmin(display_data)
+                max_val = np.nanmax(display_data)
+                # 设置纵轴范围，添加50μV的边距
+                ax1.set_ylim(min_val - 50, max_val + 50)
+        
+        # 每次动画更新都检查并设置背景颜色
+        # 获取SNR状态标志
+        snr_good = getattr(reader, 'snr_good', False)
+        # 设置背景颜色
+        if snr_good:
+            # SNR大于4.5，背景为绿色
+            ax1.set_facecolor('#e6ffe6')  # 浅绿
+        else:
+            # SNR小于等于4.5，背景为红色
+            ax1.set_facecolor('#ffe6e6')  # 浅红
         
         # 每五秒计算一次统计指标（每100次动画更新，每次更新间隔50ms）
         if i % 100 == 0:
-            # 计算EEG数据的统计量（使用最近5秒的数据）
+            # 计算EEG数据的统计量（使用最近10秒的数据）
             eeg_mean = np.nanmean(display_data)
             eeg_std = np.nanstd(display_data)
             
-            # 计算SNR（信噪比）: 使用有效值（RMS）作为信号功率，标准差作为噪声功率
-            if eeg_std != 0:
-                # 排除DC分量，使用信号的波动作为有效信号
-                signal_rms = np.sqrt(np.mean(np.square(display_data - eeg_mean)))
-                noise_rms = eeg_std
-                snr = 20 * np.log10(signal_rms / noise_rms) if signal_rms != 0 else 0
-            else:
-                snr = 0
+            # 获取SNR值
+            snr_value = getattr(reader, 'snr_value', 0)
             
-            # 计算5秒内数据接收数量和丢包率
+            # 计算10秒内数据接收数量和丢包率
             current_packet_count = reader.get_packet_count()
-            five_second_packets = current_packet_count - reader.parser.last_packet_count
+            ten_second_packets = current_packet_count - reader.parser.last_packet_count
             reader.parser.last_packet_count = current_packet_count
             
-            # 理论上5秒内应该接收到的数据包数量（基于512Hz的期望频率）
-            expected_packets = 5 * 512  # 512Hz * 5秒
+            # 理论上10秒内应该接收到的数据包数量（基于512Hz的期望频率）
+            expected_packets = 10 * 512  # 512Hz * 10秒
             
             # 计算丢包率
             if expected_packets > 0:
-                packet_loss_rate = ((expected_packets - five_second_packets) / expected_packets) * 100
+                packet_loss_rate = ((expected_packets - ten_second_packets) / expected_packets) * 100
             else:
                 packet_loss_rate = 0
             
             # 更新统计量文本，添加数据范围信息和新的统计指标
             stats_text.set_text(f"Mean: {eeg_mean:.2f} μV\n" \
                                f"Std: {eeg_std:.2f} μV\n" \
-                               f"SNR: {snr:.1f} dB\n" \
+                               f"SNR: {snr_value:.2f}\n" \
                                f"Data points: {len(display_data)}\n" \
-                               f"Packets (5s): {five_second_packets}\n" \
+                               f"Packets (10s): {ten_second_packets}\n" \
                                f"Packet loss: {packet_loss_rate:.1f}%")
         
         # 计算频带功率
@@ -412,6 +429,121 @@ def extract_all_bands(data, sf, window_sec=None, relative=False):
     for band_name, band_range in eeg_bands.items():
         band_powers[band_name] = calculate_band_power(data, sf, band_range, window_sec, relative)
     return band_powers
+
+def calculate_envelope(data, sf, cutoff=10):
+    """计算信号的包络
+    
+    参数:
+        data: numpy数组，包含EEG数据
+        sf: float，采样率
+        cutoff: float，低通滤波器截止频率
+    
+    返回:
+        numpy数组，信号的包络
+    """
+    # 计算希尔伯特变换
+    analytic_signal = signal.hilbert(data)
+    # 计算包络（解析信号的幅度）
+    envelope = np.abs(analytic_signal)
+    
+    # 应用低通滤波器，平滑包络
+    b, a = signal.butter(4, cutoff/(sf/2), 'low')
+    envelope_smoothed = signal.filtfilt(b, a, envelope)
+    
+    return envelope_smoothed
+
+def calculate_blink_snr(rest_data, blink_data, sf):
+    """基于休息数据和眨眼数据计算SNR
+    
+    参数:
+        rest_data: numpy数组，休息期间的EEG数据
+        blink_data: numpy数组，眨眼期间的EEG数据
+        sf: float，采样率
+    
+    返回:
+        float，SNR值（比值）
+    """
+    try:
+        # 计算休息数据的包络均值
+        rest_envelope = calculate_envelope(rest_data, sf)
+        envelope_mean = np.mean(rest_envelope)
+        
+        # 计算眨眼数据的包络
+        blink_envelope = calculate_envelope(blink_data, sf)
+        
+        # 寻找眨眼峰值
+        # 使用峰值检测
+        peaks, _ = signal.find_peaks(blink_envelope, height=envelope_mean*1.5, distance=int(sf*0.5))
+        
+        if len(peaks) >= 3:
+            # 取前3个峰值
+            peak_values = blink_envelope[peaks[:3]]
+            # 计算最小峰值
+            min_peak = np.min(peak_values)
+            
+            # 计算SNR（直接返回比值）
+            if envelope_mean > 0:
+                snr = min_peak / envelope_mean
+            else:
+                snr = 0
+        else:
+            print(f"Error: Only found {len(peaks)} peaks, need at least 3")
+            snr = 0
+        
+        return snr
+    except Exception as e:
+        print(f"Error calculating blink SNR: {e}")
+        return 0
+
+def start_snr_test(reader, ax1, stats_text):
+    """Start SNR test
+    
+    Parameters:
+        reader: TGAMReader object
+        ax1: Axis object for raw data plot
+        stats_text: Text object for statistics information
+    """
+    print("\n--- Starting SNR Test ---")
+    print("Please open your eyes and rest for 5 seconds...")
+    stats_text.set_text("Please open your eyes and rest for 5 seconds...")
+    # Force redraw to show the message
+    plt.draw()
+    plt.pause(0.1)
+    
+    # Wait for 5 seconds, collect rest data
+    rest_data = []
+    start_time = time.time()
+    while time.time() - start_time < 5:
+        rest_data.extend(reader.get_raw_data())
+        time.sleep(0.01)
+    
+    print("\nPlease blink 3 times in the next 10 seconds...")
+    stats_text.set_text("Please blink 3 times in the next 10 seconds...")
+    # Force redraw to show the message
+    plt.draw()
+    plt.pause(0.1)
+    
+    # Wait for 10 seconds, collect blink data
+    blink_data = []
+    start_time = time.time()
+    while time.time() - start_time < 10:
+        blink_data.extend(reader.get_raw_data())
+        time.sleep(0.01)
+    
+    # Calculate SNR
+    sample_rate = 250.0  # Use estimated sample rate
+    snr = calculate_blink_snr(np.array(rest_data), np.array(blink_data), sample_rate)
+    
+    print(f"\nSNR Test completed, SNR value: {snr:.2f}")
+    # Store SNR value in the reader object for later use
+    reader.snr_value = snr
+    # Set SNR good flag based on threshold
+    reader.snr_good = snr > 1.5
+    # Force redraw to show the result
+    plt.draw()
+    plt.pause(0.1)
+    
+    return snr
 
 def visualize_combined(raw_data, sample_rate, band_powers, title="Combined EEG Data"):
     """将原始EEG数据和频带功率同时绘制到一张图上
@@ -531,6 +663,10 @@ def main():
     # 设置绘图 - 使用两个子图
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 10), sharex=False, gridspec_kw={'height_ratios': [3, 2]})
     
+    # 添加SNR测试按钮
+    ax_button = plt.axes([0.81, 0.01, 0.1, 0.05])
+    btn_snr = Button(ax_button, 'SNR Test')
+    
     # 初始化原始数据图
     line, = ax1.plot([], [], '-b', lw=1, alpha=0.8)
     ax1.set_title('TGAM Raw EEG Data (Real-time)')
@@ -559,6 +695,13 @@ def main():
         text = ax2.text(bar.get_x() + bar.get_width()/2, power + 0.01, f'{power:.4f}',
                        ha='center', va='bottom', fontsize=10)
         text_labels.append(text)
+    
+    # 定义SNR测试按钮的回调函数
+    def on_snr_test(event):
+        start_snr_test(reader, ax1, stats_text)
+    
+    # 连接按钮的回调函数
+    btn_snr.on_clicked(on_snr_test)
 
     # 创建动画
     ani = animation.FuncAnimation(fig, animate, fargs=(reader, ax1, ax2, line, bars, text_labels, stats_text), 

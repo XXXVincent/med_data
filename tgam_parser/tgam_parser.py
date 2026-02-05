@@ -7,6 +7,7 @@ import numpy as np
 import mne
 from scipy import signal
 from matplotlib.widgets import Button
+import queue
 
 # 频带定义 - 使用半开区间避免边界重叠
 eeg_bands = {
@@ -57,6 +58,12 @@ class Parser:
         self.packet_count = 0  # 串口数据包计数器
         self.last_packet_count = 0  # 上次统计时的数据包计数
         self.ten_second_packets = 0  # 10秒内接收到的数据包数量
+        self.last_calculation_time = None  # 上次计算丢包率的时间
+        self.packet_loss_rate = 0.0  # 当前丢包率（百分比）
+        self.total_duration = 0.0  # 数据读取的总时长（秒）
+        self.total_valid_packet_num = 0
+        self.total_packet_num = 0
+        self.total_invalid_packet_num = 0
 
     def parseByte(self, buffer):
         # 移除不必要的位运算，提高速度
@@ -88,8 +95,11 @@ class Parser:
             self.parserStatus = self.PARSER_STATE_SYNC
             if self.checksum != ((self.payloadSum ^ 0xFFFFFFFF) & 0xFF):
                 # 校验和错误，静默忽略
+                self.total_invalid_packet_num += 1            
+
                 return self.PST_PACKET_CHECKSUM_FAILED
             else:
+                self.total_valid_packet_num +=1
                 self.parsePacketPayload()
                 return self.PST_PACKET_PARSED_SUCCESS
         return 0
@@ -151,6 +161,36 @@ class Parser:
         # 重置解析器状态并增加数据包计数
         self.parserStatus = self.PARSER_STATE_SYNC
         self.packet_count += 1
+        
+        # 实时计算丢包率
+        current_time = time.time()
+        if self.start_time is not None:
+            # 初始化上次计算时间
+            if self.last_calculation_time is None:
+                self.last_calculation_time = self.start_time
+            
+            # 每1秒计算一次丢包率
+            if current_time - self.last_calculation_time >= 1.0:
+                # 计算实际接收到的数据包数量
+                actual_packets = self.packet_count - self.last_packet_count
+                # 计算理论上应该接收到的数据包数量（基于250Hz采样率）
+                expected_packets = int((current_time - self.last_calculation_time) * 250)
+                
+                # 计算丢包率
+                if expected_packets > 0:
+                    self.packet_loss_rate = (self.total_invalid_packet_num/ (self.total_valid_packet_num+self.total_invalid_packet_num)) * 100
+                    # 确保丢包率非负
+                    if self.packet_loss_rate < 0:
+                        self.packet_loss_rate = 0.0
+                else:
+                    self.packet_loss_rate = 0.0
+                
+                # 更新统计信息
+                self.last_packet_count = self.packet_count
+                self.last_calculation_time = current_time
+                
+                # 更新总时长
+                self.total_duration = current_time - self.start_time
 
     def getRawWaveValue(self, highOrderByte, lowOrderByte):
         hi = int(highOrderByte)
@@ -159,13 +199,15 @@ class Parser:
         return value
 
 class TGAMReader:
-    def __init__(self, port, baudrate=57600):
+    def __init__(self, port, baudrate=57600, queue_size=1000):
         self.port = port
         self.baudrate = baudrate
         self.ser = None
         self.parser = Parser()
         self.running = False
         self.thread = None
+        # 数据队列，用于在读取线程和主线程之间传递数据
+        self.data_queue = queue.Queue(maxsize=queue_size)
         # 性能监控变量
         self.start_time = time.time()
         self.total_packets = 0
@@ -208,7 +250,18 @@ class TGAMReader:
                     # 处理缓冲区中的数据
                     # 直接遍历buffer，避免额外的索引操作
                     for byte in buffer:
-                        self.parser.parseByte(byte)
+                        result = self.parser.parseByte(byte)
+                        # 当解析成功一个数据包时，检查是否有新的原始数据
+                        if result == self.parser.PST_PACKET_PARSED_SUCCESS:
+                            # 如果有新的原始数据，将其放入队列
+                            if self.parser.raw_data:
+                                try:
+                                    # 尝试将最新的原始数据放入队列
+                                    # 使用非阻塞方式，避免队列满时阻塞读取线程
+                                    self.data_queue.put(self.parser.raw_data.copy(), block=False)
+                                except queue.Full:
+                                    # 队列满时，忽略此次数据，继续读取
+                                    pass
                     # 清空已处理的缓冲区
                     buffer = bytearray()
             except Exception as e:
@@ -216,7 +269,24 @@ class TGAMReader:
                 time.sleep(0.001)
 
     def get_raw_data(self):
-        return self.parser.raw_data
+        """从队列中获取原始数据"""
+        # 首先尝试从队列中获取最新的数据
+        raw_data = self.parser.raw_data
+        try:
+            # 非阻塞方式从队列中获取数据
+            while not self.data_queue.empty():
+                # 获取队列中的最新数据
+                raw_data = self.data_queue.get(block=False)
+                # 清空队列，只保留最新的数据
+                while not self.data_queue.empty():
+                    try:
+                        self.data_queue.get(block=False)
+                    except queue.Empty:
+                        break
+        except queue.Empty:
+            # 队列为空时，返回parser中的数据
+            pass
+        return raw_data
 
     def get_packet_count(self):
         return self.parser.packet_count
@@ -235,6 +305,14 @@ class TGAMReader:
 
     def get_end_time(self):
         return self.parser.end_time
+
+    def get_packet_loss_rate(self):
+        """获取当前丢包率"""
+        return self.parser.packet_loss_rate
+
+    def get_total_duration(self):
+        """获取数据读取的总时长"""
+        return self.parser.total_duration
 
     def calculate_actual_sample_rate(self):
         """根据实际采集的数据量和时间计算采样率"""
@@ -270,7 +348,7 @@ class TGAMReader:
 def animate(i, reader, ax1, ax2, line, bars, text_labels, stats_text):
     data = reader.get_raw_data()
     if data:
-        # 打印最新的EEG数据值，每10次动画更新打印一次（约0.5秒）
+        # 打印最新的EEG数据值，每20次动画更新打印一次（约1秒）
         if i % 10 == 0:
             # 计算实际采样率
             sample_rate = 250.0
@@ -306,7 +384,7 @@ def animate(i, reader, ax1, ax2, line, bars, text_labels, stats_text):
             line.set_data(time, display_data)
         
         # 每10秒自动调整纵轴范围（每200次动画更新，每次更新间隔50ms）
-        if i % 200 == 0:
+        if i % 50 == 0:
             # 计算最近10秒数据的最小值和最大值
             if display_data:
                 min_val = np.nanmin(display_data)
@@ -314,19 +392,20 @@ def animate(i, reader, ax1, ax2, line, bars, text_labels, stats_text):
                 # 设置纵轴范围，添加50μV的边距
                 ax1.set_ylim(min_val - 50, max_val + 50)
         
-        # 每次动画更新都检查并设置背景颜色
-        # 获取SNR状态标志
-        snr_good = getattr(reader, 'snr_good', False)
-        # 设置背景颜色
-        if snr_good:
-            # SNR大于4.5，背景为绿色
-            ax1.set_facecolor('#e6ffe6')  # 浅绿
-        else:
-            # SNR小于等于4.5，背景为红色
-            ax1.set_facecolor('#ffe6e6')  # 浅红
+        # 每100次动画更新检查并设置背景颜色
+        if i % 10 == 0:
+            # 获取SNR状态标志
+            snr_good = getattr(reader, 'snr_good', False)
+            # 设置背景颜色
+            if snr_good:
+                # SNR大于4.5，背景为绿色
+                ax1.set_facecolor('#e6ffe6')  # 浅绿
+            else:
+                # SNR小于等于4.5，背景为红色
+                ax1.set_facecolor('#ffe6e6')  # 浅红
         
-        # 每五秒计算一次统计指标（每100次动画更新，每次更新间隔50ms）
-        if i % 100 == 0:
+        # 每10秒计算一次统计指标（每200次动画更新，每次更新间隔50ms）
+        if i % 10 == 0:
             # 计算EEG数据的统计量（使用最近10秒的数据）
             eeg_mean = np.nanmean(display_data)
             eeg_std = np.nanstd(display_data)
@@ -334,44 +413,42 @@ def animate(i, reader, ax1, ax2, line, bars, text_labels, stats_text):
             # 获取SNR值
             snr_value = getattr(reader, 'snr_value', 0)
             
-            # 计算10秒内数据接收数量和丢包率
+            # 计算10秒内数据接收数量
             current_packet_count = reader.get_packet_count()
             ten_second_packets = current_packet_count - reader.parser.last_packet_count
             reader.parser.last_packet_count = current_packet_count
             
-            # 理论上10秒内应该接收到的数据包数量（基于512Hz的期望频率）
-            expected_packets = 10 * 512  # 512Hz * 10秒
-            
-            # 计算丢包率
-            if expected_packets > 0:
-                packet_loss_rate = ((expected_packets - ten_second_packets) / expected_packets) * 100
-            else:
-                packet_loss_rate = 0
+            # 从Parser获取实时丢包率
+            packet_loss_rate = reader.get_packet_loss_rate()
             
             # 更新统计量文本，添加数据范围信息和新的统计指标
+            total_packets = reader.get_packet_count()
+            total_duration = reader.get_total_duration()
             stats_text.set_text(f"Mean: {eeg_mean:.2f} μV\n" \
                                f"Std: {eeg_std:.2f} μV\n" \
                                f"SNR: {snr_value:.2f}\n" \
-                               f"Data points: {len(display_data)}\n" \
-                               f"Packets (10s): {ten_second_packets}\n" \
+                               f"Total Packets: {total_packets}\n" \
+                               f"Total Duration: {total_duration:.2f} s\n" \
                                f"Packet loss: {packet_loss_rate:.1f}%")
         
-        # 计算频带功率
-        window_sec = 2  # 使用2秒窗口进行实时计算
-        band_powers = extract_all_bands(np.array(data), sample_rate, window_sec, relative=True)
-        
-        # 更新频带功率图
-        bands = list(band_powers.keys())
-        powers = list(band_powers.values())
-        colors = ['r', 'g', 'b', 'y', 'm']
-        
-        # 更新柱状图和数值标签
-        for bar, power, text in zip(bars, powers, text_labels):
-            bar.set_height(power)
-            text.set_text(f'{power:.2f}%')  # 显示为百分比
-            text.set_y(power + 1)  # 调整文本位置，适应百分比刻度
-        
-        ax2.set_ylim(0, min(100, max(powers) * 1.2) if max(powers) > 0 else 100)  # 设置y轴上限为100%
+        # 每100次动画更新计算一次频带功率（约5秒）
+        if i % 10 == 0:
+            # 计算频带功率
+            window_sec = 2  # 使用2秒窗口进行实时计算
+            band_powers = extract_all_bands(np.array(data), sample_rate, window_sec, relative=True)
+            
+            # 更新频带功率图
+            bands = list(band_powers.keys())
+            powers = list(band_powers.values())
+            colors = ['r', 'g', 'b', 'y', 'm']
+            
+            # 更新柱状图和数值标签
+            for bar, power, text in zip(bars, powers, text_labels):
+                bar.set_height(power)
+                text.set_text(f'{power:.2f}%')  # 显示为百分比
+                text.set_y(power + 1)  # 调整文本位置，适应百分比刻度
+            
+            ax2.set_ylim(0, min(100, max(powers) * 1.2) if max(powers) > 0 else 100)  # 设置y轴上限为100%
     return [line] + list(bars) + text_labels + [stats_text]
 
 def calculate_band_power(data, sf, band, window_sec=None, relative=False):

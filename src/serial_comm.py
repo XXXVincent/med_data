@@ -8,6 +8,7 @@ class SerialCommunication:
         self.is_connected = False
         self.is_reading = False
         self.data_callback = None
+        self.disconnect_callback = None
         self.read_thread = None
         self.baudrate = 115200
         self.port = None
@@ -42,13 +43,14 @@ class SerialCommunication:
             return True
         return False
     
-    def start_reading(self, callback):
+    def start_reading(self, callback, disconnect_callback=None):
         """开始读取串口数据"""
         if not self.is_connected:
             return False
         
         self.is_reading = True
         self.data_callback = callback
+        self.disconnect_callback = disconnect_callback
         self.read_thread = threading.Thread(target=self._read_loop)
         self.read_thread.daemon = True
         self.read_thread.start()
@@ -72,7 +74,14 @@ class SerialCommunication:
                 time.sleep(0.001)  # 短暂休眠，减少CPU占用
             except Exception as e:
                 print(f"读取串口数据失败: {e}")
-                # 发生异常时不中断循环，继续尝试读取数据
+                # 发生异常时，可能是设备断开连接
+                # 检查串口是否仍然打开
+                if self.ser and not self.ser.is_open:
+                    print("设备已断开连接")
+                    self.is_connected = False
+                    # 通知回调设备断开
+                    if hasattr(self, 'disconnect_callback') and self.disconnect_callback:
+                        self.disconnect_callback()
                 # 短暂休眠后继续，避免CPU占用过高
                 time.sleep(0.1)
     

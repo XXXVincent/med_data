@@ -87,13 +87,17 @@ class EEGGUI(QMainWindow):
         self.raw_wave_buffer = np.zeros(self.buffer_size)
         self.signal_quality_buffer = np.zeros(self.buffer_size)
         
-        # 频带定义 (Gamma 30-100Hz)
+        # 频带定义
         self.frequency_bands = {
             'delta': (0.5, 4.0),
             'theta': (4.0, 8.0),
             'alpha': (8.0, 13.0),
-            'beta': (13.0, 30.0),
-            'gamma': (30.0, 100.0) 
+            'mu1': (8.0, 10.0),
+            'mu2': (10.0, 13.0),
+            'low_beta': (13.0, 20.0),
+            'high_beta': (20.0, 30.0),
+            'low_gamma': (30.0, 60.0),
+            'high_gamma': (60.0, 100.0)
         }
         
         # 初始化各频带数据缓冲区
@@ -107,8 +111,12 @@ class EEGGUI(QMainWindow):
             'delta': (139, 69, 19),  # 棕色
             'theta': (0, 128, 0),     # 深绿色
             'alpha': (0, 0, 255),     # 蓝色
-            'beta': (128, 0, 128),    # 紫色
-            'gamma': (255, 0, 0)      # 红色
+            'mu1': (0, 128, 128),     # 青色
+            'mu2': (128, 128, 0),     # 橄榄色
+            'low_beta': (128, 0, 128),    # 紫色
+            'high_beta': (255, 165, 0),    # 橙色
+            'low_gamma': (255, 0, 0),      # 红色
+            'high_gamma': (128, 128, 128)  # 灰色
         }
         
         # 初始化UI
@@ -293,22 +301,24 @@ class EEGGUI(QMainWindow):
         view_control_layout.addWidget(QLabel("带通滤波 (Bandpass):"))
         
         self.bp_low_spin = QDoubleSpinBox()
-        self.bp_low_spin.setRange(0.1, 10.0)
+        self.bp_low_spin.setRange(0.1, 100.0)
         self.bp_low_spin.setSingleStep(0.1)
         self.bp_low_spin.setValue(0.1)
         self.bp_low_spin.setSuffix(" Hz")
         self.bp_low_spin.valueChanged.connect(self.on_filter_params_changed)
         view_control_layout.addWidget(self.bp_low_spin)
+        view_control_layout.addWidget(QLabel("(0.1-10.0 Hz)"))
         
         view_control_layout.addWidget(QLabel("~"))
         
         self.bp_high_spin = QDoubleSpinBox()
-        self.bp_high_spin.setRange(1.0, 100.0)
+        self.bp_high_spin.setRange(0.1, 100.0)
         self.bp_high_spin.setSingleStep(1.0)
         self.bp_high_spin.setValue(30.0)
         self.bp_high_spin.setSuffix(" Hz")
         self.bp_high_spin.valueChanged.connect(self.on_filter_params_changed)
         view_control_layout.addWidget(self.bp_high_spin)
+        view_control_layout.addWidget(QLabel("(1.0-100.0 Hz)"))
         
         view_control_layout.addSpacing(10)
         
@@ -327,7 +337,58 @@ class EEGGUI(QMainWindow):
         data_group.setLayout(data_layout)
         left_layout.addWidget(data_group, stretch=1)
         
-        # 4. 电刺激控制区域 (修改为单通道 + 频率)
+        # 将左侧容器加入主布局
+        main_h_layout.addWidget(left_container, stretch=4)
+        
+        # --- 右侧模块 ---
+        right_container = QWidget()
+        right_container.setFixedWidth(300) # 稍微加宽以容纳电刺激设置
+        right_layout = QVBoxLayout(right_container)
+        
+        # --- 事件标记模块 ---
+        event_group = QGroupBox("事件标记 (Event Marker)")
+        event_layout = QVBoxLayout(event_group)
+        
+        # Event 按钮
+        self.event_buttons = [
+            ("睁眼 (Eyes Open)", "EO"),
+            ("闭眼 (Eyes Closed)", "EC"),
+            ("开始任务 (Start Task)", "Start"),
+            ("结束任务 (End Task)", "End"),
+            ("伪影 (Artifact)", "Art")
+        ]
+        
+        for name, code in self.event_buttons:
+            btn = QPushButton(name)
+            # 使用 lambda 捕获变量
+            btn.clicked.connect(lambda checked, n=name: self.on_event_clicked(n))
+            event_layout.addWidget(btn)
+            
+        # 自定义 Event 输入
+        custom_event_layout = QHBoxLayout()
+        self.custom_event_edit = QLineEdit()
+        self.custom_event_edit.setPlaceholderText("自定义事件 (Custom Event)")
+        custom_event_layout.addWidget(self.custom_event_edit)
+        add_custom_btn = QPushButton("添加 (Add)")
+        add_custom_btn.clicked.connect(lambda: self.on_event_clicked(self.custom_event_edit.text()))
+        custom_event_layout.addWidget(add_custom_btn)
+        event_layout.addLayout(custom_event_layout)
+        
+        event_layout.addSpacing(20)
+        event_layout.addWidget(QLabel("事件日志 (Event Log):"))
+        
+        # Event 列表
+        self.event_table = QTableWidget()
+        self.event_table.setColumnCount(2)
+        self.event_table.setHorizontalHeaderLabels(["时间 (Time)", "事件 (Event)"])
+        self.event_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.event_table.verticalHeader().setVisible(False)
+        event_layout.addWidget(self.event_table)
+        
+        event_group.setLayout(event_layout)
+        right_layout.addWidget(event_group)
+        
+        # --- 电刺激控制模块 ---
         stimulation_group = QGroupBox("电刺激控制 (Stimulation Control)")
         stimulation_layout = QGridLayout()
         
@@ -337,47 +398,47 @@ class EEGGUI(QMainWindow):
         
         self.stim_connect_btn = QPushButton("连接刺激器 (Connect)")
         self.stim_connect_btn.clicked.connect(self.on_stim_connect_clicked)
-        stimulation_layout.addWidget(self.stim_connect_btn, 0, 2)
+        stimulation_layout.addWidget(self.stim_connect_btn, 1, 0)
         
         self.stim_disconnect_btn = QPushButton("断开刺激器 (Disconnect)")
         self.stim_disconnect_btn.clicked.connect(self.on_stim_disconnect_clicked)
         self.stim_disconnect_btn.setEnabled(False)
-        stimulation_layout.addWidget(self.stim_disconnect_btn, 0, 3)
+        stimulation_layout.addWidget(self.stim_disconnect_btn, 1, 1)
         
         self.stim_status = QLabel("未连接 (Disconnected)")
         self.stim_status.setStyleSheet("color: red")
-        stimulation_layout.addWidget(self.stim_status, 0, 4, 1, 2)
+        stimulation_layout.addWidget(self.stim_status, 2, 0, 1, 2)
         
         # 单通道设置
-        stimulation_layout.addWidget(QLabel("强度 (Intensity 0-255):"), 1, 0)
+        stimulation_layout.addWidget(QLabel("强度 (Intensity 0-255):"), 3, 0)
         self.stim_intensity_spin = QSpinBox()
         self.stim_intensity_spin.setRange(0, 255)
         self.stim_intensity_spin.setValue(20)
         self.stim_intensity_spin.valueChanged.connect(self.on_stim_params_changed)
-        stimulation_layout.addWidget(self.stim_intensity_spin, 1, 1)
+        stimulation_layout.addWidget(self.stim_intensity_spin, 3, 1)
 
         # [新增] 频率设置
-        stimulation_layout.addWidget(QLabel("频率 (Freq Hz):"), 1, 2)
+        stimulation_layout.addWidget(QLabel("频率 (Freq Hz):"), 4, 0)
         self.stim_freq_spin = QSpinBox()
         self.stim_freq_spin.setRange(1, 100)
         self.stim_freq_spin.setValue(20)
         self.stim_freq_spin.valueChanged.connect(self.on_stim_params_changed)
-        stimulation_layout.addWidget(self.stim_freq_spin, 1, 3)
+        stimulation_layout.addWidget(self.stim_freq_spin, 4, 1)
         
         self.stim_on_btn = QPushButton("开启刺激 (Stim ON)")
         self.stim_on_btn.clicked.connect(self.on_stim_on_clicked)
         self.stim_on_btn.setEnabled(False)
-        stimulation_layout.addWidget(self.stim_on_btn, 2, 0, 1, 2)
+        stimulation_layout.addWidget(self.stim_on_btn, 5, 0)
         
         self.stim_off_btn = QPushButton("关闭刺激 (Stim OFF)")
         self.stim_off_btn.clicked.connect(self.on_stim_off_clicked)
         self.stim_off_btn.setEnabled(False)
-        stimulation_layout.addWidget(self.stim_off_btn, 2, 2, 1, 2)
+        stimulation_layout.addWidget(self.stim_off_btn, 5, 1)
         
         self.stim_stop_btn = QPushButton("紧急停止 (Emergency Stop)")
         self.stim_stop_btn.clicked.connect(self.on_stim_stop_clicked)
         self.stim_stop_btn.setEnabled(False)
-        stimulation_layout.addWidget(self.stim_stop_btn, 2, 4, 1, 2)
+        stimulation_layout.addWidget(self.stim_stop_btn, 6, 0, 1, 2)
         
         open_loop_group = QGroupBox("开环控制 (Open-Loop Control)")
         open_loop_layout = QGridLayout()
@@ -394,54 +455,10 @@ class EEGGUI(QMainWindow):
         open_loop_layout.addWidget(self.threshold_spin, 1, 1)
         
         open_loop_group.setLayout(open_loop_layout)
-        stimulation_layout.addWidget(open_loop_group, 4, 0, 1, 6)
+        stimulation_layout.addWidget(open_loop_group, 7, 0, 1, 2)
         
         stimulation_group.setLayout(stimulation_layout)
-        left_layout.addWidget(stimulation_group)
-        
-        # 将左侧容器加入主布局
-        main_h_layout.addWidget(left_container, stretch=4)
-        
-        # --- 右侧 Event 模块 ---
-        right_container = QGroupBox("事件标记 (Event Marker)")
-        right_container.setFixedWidth(280) # 稍微加宽以容纳双语
-        right_layout = QVBoxLayout(right_container)
-        
-        # Event 按钮
-        self.event_buttons = [
-            ("睁眼 (Eyes Open)", "EO"),
-            ("闭眼 (Eyes Closed)", "EC"),
-            ("开始任务 (Start Task)", "Start"),
-            ("结束任务 (End Task)", "End"),
-            ("伪影 (Artifact)", "Art")
-        ]
-        
-        for name, code in self.event_buttons:
-            btn = QPushButton(name)
-            # 使用 lambda 捕获变量
-            btn.clicked.connect(lambda checked, n=name: self.on_event_clicked(n))
-            right_layout.addWidget(btn)
-            
-        # 自定义 Event 输入
-        custom_event_layout = QHBoxLayout()
-        self.custom_event_edit = QLineEdit()
-        self.custom_event_edit.setPlaceholderText("自定义事件 (Custom Event)")
-        custom_event_layout.addWidget(self.custom_event_edit)
-        add_custom_btn = QPushButton("添加 (Add)")
-        add_custom_btn.clicked.connect(lambda: self.on_event_clicked(self.custom_event_edit.text()))
-        custom_event_layout.addWidget(add_custom_btn)
-        right_layout.addLayout(custom_event_layout)
-        
-        right_layout.addSpacing(20)
-        right_layout.addWidget(QLabel("事件日志 (Event Log):"))
-        
-        # Event 列表
-        self.event_table = QTableWidget()
-        self.event_table.setColumnCount(2)
-        self.event_table.setHorizontalHeaderLabels(["时间 (Time)", "事件 (Event)"])
-        self.event_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.event_table.verticalHeader().setVisible(False)
-        right_layout.addWidget(self.event_table)
+        right_layout.addWidget(stimulation_group)
         
         main_h_layout.addWidget(right_container, stretch=1)
         
@@ -460,9 +477,9 @@ class EEGGUI(QMainWindow):
         
         self.plot_header_layout.addSpacing(20)
         
-        # [新增] 醒目的信号质量提示
-        self.quality_label_large = QLabel("SIGNAL QUALITY: N/A")
-        self.quality_label_large.setStyleSheet("font-weight: bold; font-size: 18px; color: gray; border: 2px solid gray; padding: 5px;")
+        # 信号质量标签
+        self.quality_label_large = QLabel("信号质量 (Quality): N/A")
+        self.quality_label_large.setStyleSheet("font-weight: bold; font-size: 16px; color: #333;")
         self.plot_header_layout.addWidget(self.quality_label_large)
 
         self.plot_header_layout.addSpacing(20)
@@ -578,6 +595,35 @@ class EEGGUI(QMainWindow):
             self.band_bar_widget.addItem(label)
             self.band_bar_labels.append(label)
             label.setPos(self.band_positions[i], 0)
+        
+        # [新增] 频带功率随时间变化的线图
+        self.band_power_time_widget = pg.PlotWidget()
+        self.plot_layout.addWidget(self.band_power_time_widget)
+        
+        self.band_power_time_widget.setTitle("频带功率随时间变化 (Band Power Over Time)")
+        self.band_power_time_widget.setLabel('left', '相对功率 (Relative Power %)')
+        self.band_power_time_widget.setLabel('bottom', '时间 (Time s)')
+        self.band_power_time_widget.setYRange(0, 100)
+        self.band_power_time_widget.setXRange(0, 30) # 默认显示30秒
+        self.band_power_time_widget.setBackground('w')
+        self.band_power_time_widget.showGrid(x=True, y=True, alpha=0.3)
+        
+        # 添加图例
+        self.band_power_time_widget.addLegend()
+        
+        # 初始化频带功率时间序列数据
+        self.band_power_history = {}
+        self.band_power_curves = {}
+        self.time_history = []
+        self.max_time_points = 300 # 30秒 * 10Hz
+        
+        # 为每个频带创建曲线
+        for band in self.band_names:
+            self.band_power_history[band] = []
+            self.band_power_curves[band] = self.band_power_time_widget.plot(
+                pen=pg.mkPen(color=self.band_colors[band], width=2),
+                name=band
+            )
         
     def update_serial_ports(self):
         from serial_comm import SerialCommunication
@@ -778,8 +824,8 @@ class EEGGUI(QMainWindow):
         self.loss_label_fixed.setText(text)
 
     def _update_quality_indicator_slot(self, state, color):
-        self.quality_label_large.setText(f"SIGNAL QUALITY: {state}")
-        self.quality_label_large.setStyleSheet(f"font-weight: bold; font-size: 18px; color: {color}; border: 2px solid {color}; padding: 5px;")
+        self.quality_label_large.setText(f"信号质量 (Quality): {state}")
+        self.quality_label_large.setStyleSheet("font-weight: bold; font-size: 16px; color: #333;")
 
     def set_background_color(self, color_hex):
         self.update_background_color_signal.emit(color_hex)
@@ -945,6 +991,41 @@ class EEGGUI(QMainWindow):
                     )
             
             self.band_bar_widget.setYRange(0, 100)
+            
+            # [新增] 更新频带功率随时间变化的线图
+            current_time = self.total_sample_count / self.sample_rate
+            
+            # 更新时间历史
+            self.time_history.append(current_time)
+            
+            # 更新各频带功率历史
+            for band_name in self.band_names:
+                self.band_power_history[band_name].append(self.band_power_values[band_name])
+            
+            # 保持历史数据在最大长度内
+            if len(self.time_history) > self.max_time_points:
+                self.time_history.pop(0)
+                for band_name in self.band_names:
+                    self.band_power_history[band_name].pop(0)
+            
+            # 更新各频带曲线
+            for band_name in self.band_names:
+                self.band_power_curves[band_name].setData(
+                    self.time_history,
+                    self.band_power_history[band_name]
+                )
+            
+            # 自动调整X轴范围以显示最新数据
+            if len(self.time_history) > 0:
+                current_end_time = self.time_history[-1]
+                display_duration = 30  # 默认显示30秒
+                if current_end_time > display_duration:
+                    self.band_power_time_widget.setXRange(
+                        current_end_time - display_duration,
+                        current_end_time
+                    )
+                else:
+                    self.band_power_time_widget.setXRange(0, display_duration)
             
         except Exception as e:
             print(f"Error calculating band power: {e}")

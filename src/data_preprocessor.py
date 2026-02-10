@@ -13,8 +13,12 @@ class EEGDataPreprocessor:
             'delta': (0.5, 4.0),
             'theta': (4.0, 8.0),
             'alpha': (8.0, 13.0),
-            'beta': (13.0, 30.0),
-            'gamma': (30.0, 45.0)
+            'mu1': (8.0, 10.0),
+            'mu2': (10.0, 13.0),
+            'low_beta': (13.0, 20.0),
+            'high_beta': (20.0, 30.0),
+            'low_gamma': (30.0, 60.0),
+            'high_gamma': (60.0, 100.0)
         }
     
     def set_sample_rate(self, sample_rate):

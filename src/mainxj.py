@@ -249,11 +249,11 @@ class EEGSystem(QObject):
         except Exception as e:
             print(f"Filter update error: {e}")
         
-        # 陷波滤波器 (Notch 50Hz)
+        # 陷波滤波器 (Notch 20Hz)
         if self.notch_enabled:
             try:
-                # Q factor = 30
-                b, a = signal.iirnotch(50.0, 30.0, fs=fs)
+                # Q factor = 5 (降低Q值以提高稳定性和效果)
+                b, a = signal.iirnotch(20.0, 5.0, fs=fs)
                 self.sos_notch = signal.tf2sos(b, a)
                 self.zi_notch = signal.sosfilt_zi(self.sos_notch)
             except Exception as e:

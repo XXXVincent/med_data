@@ -1,7 +1,6 @@
 import numpy as np
 from scipy import signal
 import mne
-import pyedflib
 
 class EEGDataPreprocessor:
     def __init__(self, sample_rate=512):
@@ -101,14 +100,28 @@ class EEGDataPreprocessor:
     
     def mne_remove_powerline_noise(self, data, powerline_freq=50.0):
         """使用MNE库去除工频噪声"""
+        # [新增] 调试信息
+        print(f"mne_remove_powerline_noise 输入数据形状: {data.shape}")
+        
         # 创建MNE Raw对象
         info = mne.create_info(ch_names=self.channels, sfreq=self.sample_rate, ch_types=['eeg']*len(self.channels))
         raw = mne.io.RawArray(data.T, info)
         
+        # [新增] 调试信息
+        print(f"MNE Raw对象数据形状: {raw.get_data().shape}")
+        
         # 应用陷波滤波器去除50Hz噪声
         raw.notch_filter(freqs=powerline_freq, picks='eeg')
         
-        return raw.get_data().T
+        # [新增] 调试信息
+        print(f"notch_filter后数据形状: {raw.get_data().shape}")
+        
+        result = raw.get_data().T
+        
+        # [新增] 调试信息
+        print(f"mne_remove_powerline_noise 输出数据形状: {result.shape}")
+        
+        return result
     
     def extract_frequency_bands(self, data):
         """提取不同频率带的EEG信号"""
@@ -148,65 +161,62 @@ class EEGDataPreprocessor:
         return bandwaveforms
     
     def save_as_eeg_format(self, data, filename, start_time=None):
-        """保存为标准EEG格式（.edf），使用pyedflib确保所有字段符合8字符限制"""
-        # EDF格式要求通道名称不超过8个字符
-        edf_channels = [ch[:8] for ch in self.channels]  # 截断通道名称
+        """保存为标准EEG格式（.edf），使用MNE库的export方法"""
+        # [新增] 调试信息
+        print(f"EDF保存调试信息:")
+        print(f"  原始数据形状: {data.shape}")
+        print(f"  采样率: {self.sample_rate}")
+        print(f"  通道数: {len(self.channels)}")
+        print(f"  数据点数: {data.shape[0]}")
+        print(f"  预计时长: {data.shape[0] / self.sample_rate:.2f}秒")
         
-        # 1. 首先将数据转换为float类型
-        data_float = data.astype(float).copy()
+        # 1. 将数据转换为numpy数组并调整形状
+        # TGAM传感器输出的原始EEG数据单位为微伏（μV）
+        # EDF格式通常使用毫伏（mV）单位，因此需要进行转换
+        data_array = data.astype(np.float64).copy()
+        data_array = data_array / 1000  # 从μV转换为mV
+        data_array = data_array.reshape(1, -1)  # 1通道，n个样本
         
-        # 2. 应用数据缩放，确保数据范围在合理范围内
-        # 对于EDF格式，我们将数据缩放到-900到900μV，这个范围的字符串表示符合8字符限制
-        max_val = np.max(np.abs(data_float))
-        if max_val > 0:  # 避免除以零
-            scale_factor = 900 / max_val  # 缩放到-900到900，留有余地
-            data_float *= scale_factor
+        # [新增] 调试信息
+        print(f"  转换后数据形状: {data_array.shape}")
         
-        # 3. 确保所有数据点都在-900到900范围内
-        data_float = np.clip(data_float, -900, 900)
+        # 2. 创建MNE原始数据对象
+        ch_names = [ch[:8] for ch in self.channels]  # 截断通道名称以符合EDF要求
+        ch_types = ['eeg'] * len(ch_names)
+        sfreq = self.sample_rate
+        info = mne.create_info(ch_names=ch_names, sfreq=sfreq, ch_types=ch_types)
         
-        # 4. 使用pyedflib创建EDF文件，精确控制所有字段
-        # 创建通道信息列表，每个通道包含完整的配置
-        channel_info = []
-        for ch_name in edf_channels:
-            ch_dict = {
-                'label': ch_name,  # 通道名称，已确保不超过8个字符
-                'dimension': 'uV',  # 单位，符合EDF要求
-                'sample_frequency': self.sample_rate,  # 采样率，使用正确的参数名
-                'physical_min': -900.0,  # 物理最小值，字符串表示为"-900.0"，长度6
-                'physical_max': 900.0,  # 物理最大值，字符串表示为"900.0"，长度5
-                'digital_min': -32768,  # 数字最小值，适合16位ADC
-                'digital_max': 32767,  # 数字最大值，适合16位ADC
-                'transducer': '',  # 传感器类型，留空
-                'prefilter': ''  # 滤波器设置，留空
-            }
-            channel_info.append(ch_dict)
+        # 3. 创建原始数据对象
+        raw = mne.io.RawArray(data_array, info)
         
-        # 使用pyedflib创建EDF文件
-        with pyedflib.EdfWriter(filename, len(edf_channels), file_type=pyedflib.FILETYPE_EDFPLUS) as writer:
-            # 设置信号头信息
-            writer.setSignalHeaders(channel_info)
-            
-            # 写入数据，pyedflib要求数据为二维数组，形状为(n_channels, n_samples)
-            # 我们的数据目前是(n_samples, n_channels)，需要转置
-            data_to_write = data_float.T
-            
-            # 写入所有通道的数据
-            for i in range(len(edf_channels)):
-                writer.writePhysicalSamples(data_to_write[i])
+        # 4. 设置开始时间
+        if start_time:
+            raw.set_meas_date(start_time)
+        
+        # 5. 保存为EDF文件
+        raw.export(filename, fmt='edf', overwrite=True)
         
         # 保存成功
         print(f"EDF文件保存成功: {filename}")
+        print(f"保存的采样率: {sfreq:.2f} Hz")
     
     def preprocess_with_mne(self, data):
         """使用MNE进行完整的预处理流程"""
+        # [新增] 调试信息
+        print(f"preprocess_with_mne 输入数据形状: {data.shape}")
+        
         # 1. 去除直流偏移
         data = self.remove_dc_offset(data)
+        print(f"去除直流偏移后数据形状: {data.shape}")
         
         # 2. 使用MNE去除工频噪声
         data = self.mne_remove_powerline_noise(data)
+        print(f"去除工频噪声后数据形状: {data.shape}")
         
         # 3. 应用带通滤波器
         data = self.apply_bandpass_filter(data, low_freq=0.5, high_freq=45.0)
+        print(f"带通滤波后数据形状: {data.shape}")
+        
+        print(f"preprocess_with_mne 输出数据形状: {data.shape}")
         
         return data

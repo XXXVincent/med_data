@@ -104,7 +104,7 @@ class EEGSystem(QObject):
         self.gui = EEGGUI()
         self.serial_comm = SerialCommunication()
         self.eeg_parser = EEGDataParser(num_channels=1, sample_rate=250)
-        self.preprocessor = EEGDataPreprocessor()
+        self.preprocessor = EEGDataPreprocessor(sample_rate=250)
         self.stim_controller = None
         
         # 连接信号

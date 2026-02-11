@@ -184,7 +184,7 @@ class EEGGUI(QMainWindow):
         config_layout.addWidget(QLabel("波特率 (Baud):"))
         self.baudrate_combo = QComboBox()
         self.baudrate_combo.addItems(["9600", "19200", "38400", "57600", "115200"])
-        self.baudrate_combo.setCurrentText("115200")
+        self.baudrate_combo.setCurrentText("57600")
         self.baudrate_combo.setMinimumWidth(80)
         config_layout.addWidget(self.baudrate_combo)
         
@@ -199,7 +199,7 @@ class EEGGUI(QMainWindow):
 
         config_layout.addWidget(QLabel("保存目录 (Save Dir):"))
         self.save_dir_edit = QLineEdit()
-        self.save_dir_edit.setText(os.path.join(os.getcwd(), "data"))
+        self.save_dir_edit.setText("D:\\eeg_data")
         config_layout.addWidget(self.save_dir_edit)
         
         self.browse_btn = QPushButton("浏览 (Browse)")
